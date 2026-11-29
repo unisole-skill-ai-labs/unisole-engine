@@ -49,6 +49,11 @@ import {
 } from "./llm";
 import { modulesService } from "./modules.service";
 import { getQuizLimitsConfig } from "./transcript.service";
+import {
+  buildProcessedTranscriptContext,
+  ProcessedTranscriptChunk,
+  transcriptPipelineService,
+} from "./transcript-pipeline.service";
 
 export { QUIZ_PROMPT_VERSION, SHORT_NOTES_PROMPT_VERSION, ASSIGNMENT_PROMPT_VERSION, STUDY_BOARD_PROMPT_VERSION };
 export {
@@ -530,6 +535,12 @@ export const aiGenerationService = {
         prompts: promptBundle,
         primaryProvider,
         fallbackOverride: params.fallbackOverride,
+        transcriptId: transcript.id,
+        lessonTitle: lesson.title,
+        count: parsed.data.count,
+        difficulty: parsed.data.difficulty,
+        length: parsed.data.length,
+        language,
       });
     });
 
@@ -557,6 +568,12 @@ export const aiGenerationService = {
     prompts: { systemPrompt: string; userPrompt: string };
     primaryProvider: LlmProvider;
     fallbackOverride?: LlmProvider | null;
+    transcriptId?: string;
+    lessonTitle?: string;
+    count?: number;
+    difficulty?: string;
+    length?: "brief" | "detailed";
+    language?: AiLanguage;
   }): Promise<void> {
     await db
       .update(lessonAiGenerations)
@@ -564,11 +581,38 @@ export const aiGenerationService = {
       .where(eq(lessonAiGenerations.id, params.generationId));
 
     try {
+      let activePrompts = params.prompts;
+      if (params.transcriptId) {
+        try {
+          const processed = await transcriptPipelineService.ensureTranscriptProcessed({
+            transcriptId: params.transcriptId,
+            lessonTitle: params.lessonTitle,
+            providerOverride: params.primaryProvider,
+            fallbackOverride: params.fallbackOverride,
+          });
+          const processedContext = buildProcessedTranscriptContext(processed);
+          activePrompts = buildPromptForType({
+            generationType: params.generationType,
+            lessonTitle: params.lessonTitle || "Lecture",
+            normalizedTranscript: processedContext,
+            count: params.count ?? 5,
+            difficulty: params.difficulty ?? "mixed",
+            length: params.length ?? "detailed",
+            language: params.language ?? "en",
+          });
+        } catch (pipelineErr) {
+          console.warn("[ai-generation] chunk pipeline fallback to raw transcript", {
+            generationId: params.generationId,
+            error: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr),
+          });
+        }
+      }
+
       const schema = getOutputSchemaForType(params.generationType);
       const result = await generateStructuredWithFallback(
         {
-          systemPrompt: params.prompts.systemPrompt,
-          userPrompt: params.prompts.userPrompt,
+          systemPrompt: activePrompts.systemPrompt,
+          userPrompt: activePrompts.userPrompt,
           temperature: 0.2,
           maxOutputTokens: 4096,
         },
@@ -1316,7 +1360,14 @@ export const aiGenerationService = {
     languageOverride?: AiLanguage,
     providerOverride?: LlmProvider,
     fallbackOverride?: LlmProvider | null
-  ): Promise<{ lessonId: string; lessonTitle: string; studyBoard: StudyBoardOutput; shortNotes?: any; cached: boolean }> {
+  ): Promise<{
+    lessonId: string;
+    lessonTitle: string;
+    studyBoard: StudyBoardOutput;
+    shortNotes?: any;
+    processedChunks?: ProcessedTranscriptChunk[];
+    cached: boolean;
+  }> {
     const [lesson] = await db
       .select({ id: lessons.id, title: lessons.title })
       .from(lessons)
@@ -1342,9 +1393,28 @@ export const aiGenerationService = {
     const language = (languageOverride || transcript.language || "en") as AiLanguage;
     const paramsHash = computeParamsHash({ language });
     const primaryProvider = providerOverride ?? createLlmProvider();
+
+    let processedChunks: ProcessedTranscriptChunk[] = [];
+    let transcriptContextForBoard = transcript.normalizedText;
+    try {
+      const processed = await transcriptPipelineService.ensureTranscriptProcessed({
+        transcriptId: transcript.id,
+        lessonTitle: lesson.title,
+        providerOverride: primaryProvider,
+        fallbackOverride,
+      });
+      processedChunks = processed.chunks;
+      transcriptContextForBoard = buildProcessedTranscriptContext(processed);
+    } catch (pipelineErr) {
+      console.warn("[study-board] chunk pipeline fallback to raw transcript", {
+        lessonId: lesson.id,
+        error: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr),
+      });
+    }
+
     const promptBundle = buildStudyBoardPrompt({
       lessonTitle: lesson.title,
-      normalizedTranscript: transcript.normalizedText,
+      normalizedTranscript: transcriptContextForBoard,
       language,
     });
 
@@ -1392,6 +1462,7 @@ export const aiGenerationService = {
         lessonTitle: lesson.title,
         studyBoard: (cachedRow.editedJson || cachedRow.outputJson) as StudyBoardOutput,
         shortNotes,
+        processedChunks,
         cached: true,
       };
     }
@@ -1435,6 +1506,7 @@ export const aiGenerationService = {
       lessonTitle: lesson.title,
       studyBoard: result.data as StudyBoardOutput,
       shortNotes,
+      processedChunks,
       cached: false,
     };
   },
