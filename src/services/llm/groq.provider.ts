@@ -63,7 +63,7 @@ export class GroqProvider implements LlmProvider {
             ],
             response_format: { type: "json_object" },
             temperature: req.temperature ?? 0.2,
-            max_tokens: req.maxOutputTokens ?? 4096,
+            max_tokens: Math.min(req.maxOutputTokens ?? 4096, 4096),
           }),
           signal: controller.signal,
         });

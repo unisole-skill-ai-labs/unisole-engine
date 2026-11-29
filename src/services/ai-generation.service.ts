@@ -1394,22 +1394,21 @@ export const aiGenerationService = {
     const paramsHash = computeParamsHash({ language });
     const primaryProvider = providerOverride ?? createLlmProvider();
 
-    let processedChunks: ProcessedTranscriptChunk[] = [];
-    let transcriptContextForBoard = transcript.normalizedText;
-    try {
-      const processed = await transcriptPipelineService.ensureTranscriptProcessed({
-        transcriptId: transcript.id,
-        lessonTitle: lesson.title,
-        providerOverride: primaryProvider,
-        fallbackOverride,
-      });
-      processedChunks = processed.chunks;
-      transcriptContextForBoard = buildProcessedTranscriptContext(processed);
-    } catch (pipelineErr) {
-      console.warn("[study-board] chunk pipeline fallback to raw transcript", {
-        lessonId: lesson.id,
-        error: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr),
-      });
+    const storedPayload =
+      transcript.processingStatus === "READY" &&
+      transcript.processedChunks &&
+      typeof transcript.processedChunks === "object" &&
+      Array.isArray((transcript.processedChunks as any).chunks)
+        ? (transcript.processedChunks as any)
+        : null;
+
+    const processedChunks: ProcessedTranscriptChunk[] = storedPayload ? storedPayload.chunks : [];
+    const transcriptContextForBoard = storedPayload
+      ? buildProcessedTranscriptContext(storedPayload)
+      : transcript.normalizedText;
+
+    if (!storedPayload && transcript.processingStatus !== "PROCESSING") {
+      transcriptPipelineService.triggerBackgroundProcessing(transcript.id);
     }
 
     const promptBundle = buildStudyBoardPrompt({
@@ -1467,19 +1466,54 @@ export const aiGenerationService = {
       };
     }
 
-    const result = await generateStructuredWithFallback(
-      {
-        systemPrompt: promptBundle.systemPrompt,
-        userPrompt: promptBundle.userPrompt,
-        temperature: 0.2,
-        maxOutputTokens: 8192,
-      },
-      getOutputSchemaForType("STUDY_BOARD"),
-      {
-        primaryProvider,
-        fallbackProvider: fallbackOverride,
+    let result;
+    try {
+      result = await generateStructuredWithFallback(
+        {
+          systemPrompt: promptBundle.systemPrompt,
+          userPrompt: promptBundle.userPrompt,
+          temperature: 0.2,
+          maxOutputTokens: 6144,
+          timeoutMs: 60000,
+        },
+        getOutputSchemaForType("STUDY_BOARD"),
+        {
+          primaryProvider,
+          fallbackProvider: fallbackOverride,
+        }
+      );
+    } catch (genErr) {
+      const [fallbackRow] = await db
+        .select()
+        .from(lessonAiGenerations)
+        .where(
+          and(
+            eq(lessonAiGenerations.lessonId, lesson.id),
+            eq(lessonAiGenerations.generationType, "STUDY_BOARD"),
+            inArray(lessonAiGenerations.status, ["DRAFT", "PUBLISHED"]),
+            isNull(lessonAiGenerations.deletedAt)
+          )
+        )
+        .orderBy(desc(lessonAiGenerations.createdAt))
+        .limit(1);
+
+      if (fallbackRow && (fallbackRow.editedJson || fallbackRow.outputJson)) {
+        return {
+          lessonId: lesson.id,
+          lessonTitle: lesson.title,
+          studyBoard: (fallbackRow.editedJson || fallbackRow.outputJson) as StudyBoardOutput,
+          shortNotes,
+          processedChunks,
+          cached: true,
+        };
       }
-    );
+      throw new HttpError(
+        502,
+        sanitizeErrorMessage(genErr) || "SmartBoard generation failed. Please retry shortly.",
+        undefined,
+        "SMARTBOARD_GENERATION_FAILED"
+      );
+    }
 
     const now = new Date().toISOString();
     await db.insert(lessonAiGenerations).values({
