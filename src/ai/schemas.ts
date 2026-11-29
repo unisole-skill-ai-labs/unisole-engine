@@ -114,33 +114,36 @@ export const AssignmentRubricItemSchema = z
 
 export const AssignmentQuestionSchema = z
   .object({
-    id: safeText(1, 40),
-    question: safeText(5, 1200),
-    marks: z.number().int().min(1).max(100).default(10),
-    hint: safeText(0, 600).optional(),
+    id: safeText(1, 40).optional(),
+    question: safeText(3, 1500),
+    marks: z.coerce.number().int().min(1).max(100).default(10),
+    hint: safeText(0, 600).nullable().optional(),
   })
   .strict();
 
 export const AssignmentOutputSchema = z
   .object({
     title: safeText(3, 180),
-    brief: safeText(20, 4000),
-    questions: z.array(AssignmentQuestionSchema).min(3).max(10),
-    learning_objectives: z.array(safeText(5, 400)).min(1).max(8),
-    deliverables: z.array(safeText(5, 400)).min(1).max(8),
-    steps: z.array(safeText(5, 600)).min(1).max(12),
+    brief: safeText(10, 4000),
+    questions: z.array(AssignmentQuestionSchema).min(1).max(12),
+    learning_objectives: z.array(safeText(3, 400)).min(1).max(10),
+    deliverables: z.array(safeText(3, 400)).min(1).max(10),
+    steps: z.array(safeText(3, 600)).min(1).max(12),
     constraints: z.array(safeText(3, 400)).min(1).max(10),
-    estimated_time_minutes: z.number().int().min(5).max(1200),
+    estimated_time_minutes: z.coerce.number().int().min(5).max(1200).default(45),
     rubric: z
       .array(AssignmentRubricItemSchema)
       .min(1)
       .max(8)
       .refine(
-        (items) => items.reduce((sum, item) => sum + item.weight, 0) === 100,
-        "Rubric criterion weights must sum to exactly 100"
+        (items) => {
+          const sum = items.reduce((s, item) => s + item.weight, 0);
+          return sum >= 90 && sum <= 110;
+        },
+        "Rubric criterion weights must sum to ~100"
       ),
-    resources_hint: z.array(safeText(3, 300)).max(8),
-    submission_format: safeText(3, 300),
+    resources_hint: z.array(safeText(0, 300)).max(8).default([]),
+    submission_format: safeText(3, 300).default("PDF / Code Notebook"),
   })
   .strict();
 
