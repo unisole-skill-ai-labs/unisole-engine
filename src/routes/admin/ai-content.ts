@@ -70,18 +70,25 @@ adminLessonTranscriptRouter.post(
         maxTotalBytes: maxBytes,
         validateFile: (originalName) => {
           const lower = (originalName || "").toLowerCase();
-          if (lower.endsWith(".txt") || lower.endsWith(".srt") || lower.endsWith(".vtt")) {
+          if (
+            lower.endsWith(".txt") ||
+            lower.endsWith(".srt") ||
+            lower.endsWith(".vtt") ||
+            lower.endsWith(".md")
+          ) {
             return { ok: true, maxFileBytes: maxBytes };
           }
           return {
             ok: false,
-            error: "Unsupported transcript file type. Allowed: .txt, .srt, .vtt",
+            error: "Unsupported transcript file type. Allowed: .txt, .srt, .vtt, .md",
           };
         },
       });
       try {
         if (parsed.files.length !== 1) {
-          throw new ValidationError("Exactly one transcript file (.txt, .srt, or .vtt) is required.");
+          throw new ValidationError(
+            "Exactly one transcript file (.txt, .srt, .vtt, or .md) is required."
+          );
         }
         const f = parsed.files[0];
         const result = await transcriptService.uploadFromFile({

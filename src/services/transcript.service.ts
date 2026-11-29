@@ -106,8 +106,8 @@ export const transcriptService = {
     userId?: string;
   }): Promise<TranscriptSummaryDto> {
     const fmt = params.sourceFormat || "PASTE";
-    if (!["TXT", "SRT", "VTT", "PASTE"].includes(fmt)) {
-      throw new ValidationError("sourceFormat must be TXT, SRT, VTT, or PASTE");
+    if (!["TXT", "SRT", "VTT", "MD", "PASTE"].includes(fmt)) {
+      throw new ValidationError("sourceFormat must be TXT, SRT, VTT, MD, or PASTE");
     }
     return this.saveParsed({
       lessonId: params.lessonId,

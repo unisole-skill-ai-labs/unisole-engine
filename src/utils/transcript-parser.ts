@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { HttpError, ValidationError } from "../errors";
 
-export type TranscriptSourceFormat = "TXT" | "SRT" | "VTT" | "PASTE";
+export type TranscriptSourceFormat = "TXT" | "SRT" | "VTT" | "MD" | "PASTE";
 export type TranscriptLanguage = "en" | "hi" | "hinglish";
 
 export interface TranscriptSegment {
@@ -145,8 +145,73 @@ export function detectFormatFromFilename(fileName: string): TranscriptSourceForm
   const lower = (fileName || "").toLowerCase();
   if (lower.endsWith(".srt")) return "SRT";
   if (lower.endsWith(".vtt")) return "VTT";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "MD";
   if (lower.endsWith(".txt")) return "TXT";
-  throw new ValidationError("Unsupported transcript file type. Allowed: .txt, .srt, .vtt");
+  throw new ValidationError("Unsupported transcript file type. Allowed: .txt, .srt, .vtt, .md");
+}
+
+export function parseMarkdownTranscript(rawText: string): string {
+  // 1. Strip YAML front matter at start of file
+  let text = rawText.replace(/^---\n[\s\S]*?\n---\n?/, "");
+  // 2. Remove <script> / <style> blocks completely, then strip remaining HTML tags
+  text = text
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, "");
+  // 3. Drop Markdown images ![alt](url) and convert links [label](url) -> label
+  text = text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
+
+  const outLines: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    const trimmed = rawLine.trim();
+    // 4. Keep code fence inner text, drop fence delimiter lines
+    if (/^(```|~~~)/.test(trimmed)) {
+      continue;
+    }
+    // 5. Drop horizontal rules and Markdown table separator rows
+    if (/^([-*_])\1{2,}$/.test(trimmed) || /^\|?[\s:-]+\|[\s|:-]*$/.test(trimmed)) {
+      continue;
+    }
+    let line = rawLine;
+    // 6. Headings become clean section separators
+    const headingMatch = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      if (outLines.length > 0 && outLines[outLines.length - 1] !== "") {
+        outLines.push("");
+      }
+      line = headingMatch[1];
+    } else {
+      // 7. Flatten blockquotes, list markers, and table pipes
+      line = line
+        .replace(/^\s*>\s?/, "")
+        .replace(/^\s*[-*+]\s+/, "")
+        .replace(/^\s*\d+\.\s+/, "");
+      if (line.includes("|")) {
+        line = line.replace(/^\s*\|/, "").replace(/\|\s*$/, "").replace(/\|/g, " ");
+      }
+    }
+    // 8. Strip inline code, bold, italic, strikethrough markers
+    line = line
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/~~([^~]+)~~/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (line) {
+      outLines.push(line);
+      if (headingMatch) outLines.push("");
+    } else if (outLines.length > 0 && outLines[outLines.length - 1] !== "") {
+      outLines.push("");
+    }
+  }
+
+  return outLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function parseTranscriptText(params: {
@@ -183,6 +248,8 @@ export function parseTranscriptText(params: {
     const parsed = parseCueBlocks(lines, params.sourceFormat === "VTT");
     segments = parsed.segments;
     normalizedText = parsed.plainLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  } else if (params.sourceFormat === "MD") {
+    normalizedText = parseMarkdownTranscript(rawText);
   } else {
     normalizedText = rawText
       .split("\n")
