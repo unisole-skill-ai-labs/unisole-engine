@@ -19,7 +19,7 @@ function poolConfig(url) {
 }
 
 (async () => {
-  const url = process.env.DATABASE_URL;
+  const url = process.env.SCHOOL_DATABASE_URL || process.env.DATABASE_URL;
   if (!url) {
     console.log('DATABASE_URL is not set in backend/.env. The server keeps data in memory only.');
     process.exit(1);

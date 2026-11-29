@@ -1,8 +1,10 @@
 {
-  "name": "haps-ai-scholar-backend",
+  "name": "@unisole/school",
   "version": "1.0.0",
-  "description": "Backend API and Kafka Telemetry Ingestion Service for HAPS-AI Scholar Assistant",
-  "main": "src/server.js",
+  "private": true,
+  "description": "School / student system module of the Unisole platform (HAPS-AI Scholar Assistant). Runs inside unisole-engine or standalone.",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
@@ -23,7 +25,9 @@
     "test:voice": "node scripts/test_voice_tutor_and_diagrams.js",
     "test:schedule": "node scripts/test_schedule.js",
     "test:question-bank": "node scripts/test_question_bank.js",
-    "test:tests-dpps": "node scripts/test_tests_dpps.js"
+    "test:tests-dpps": "node scripts/test_tests_dpps.js",
+    "test:all": "npm test && npm run test:board-paper && npm run test:progress && node scripts/test_latex_rendering_and_options.js && npm run test:dual-mode && npm run test:remedial && npm run test:dpp && npm run test:schedule && npm run test:question-bank && npm run test:tests-dpps && npm run test:module-contract",
+    "test:module-contract": "node scripts/test_module_contract.js"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

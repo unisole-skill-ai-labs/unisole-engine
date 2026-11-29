@@ -3,6 +3,8 @@
 // Dual Mode: Live PostgreSQL Pool with Graceful In-Memory Fallback for Dev
 // ============================================================================
 
+const { env } = require('./env');
+
 let Pool = null;
 try {
   Pool = require('pg').Pool;
@@ -4235,15 +4237,15 @@ const inMemoryStore = {
 
 function initDatabase() {
   if (pool) return;
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = env('DATABASE_URL');
   if (!connectionString) {
-    console.log('[DATABASE] No DATABASE_URL set. Initializing high-speed in-memory store for HAPS-AI Assistant.');
+    console.log('[DATABASE] No SCHOOL_DATABASE_URL / DATABASE_URL set. Initializing high-speed in-memory store for HAPS-AI Assistant.');
     return;
   }
 
   try {
     // SSL: a "sslmode=..." in the URL decides; otherwise DATABASE_SSL=true/false, else on in production.
-    const sslEnv = String(process.env.DATABASE_SSL || '').toLowerCase();
+    const sslEnv = String(env('DATABASE_SSL') || '').toLowerCase();
     const wantSsl = sslEnv === 'true' || (sslEnv !== 'false' && process.env.NODE_ENV === 'production');
     const poolConfig = {
       connectionString,

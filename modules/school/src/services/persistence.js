@@ -26,6 +26,7 @@
 
 const crypto = require('crypto');
 const db = require('../config/database');
+const { env } = require('../config/env');
 
 const TABLE = 'school_records';
 const ORDER_COLLECTION = '__order__';
@@ -226,7 +227,7 @@ async function init() {
   if (!p) {
     state.mode = 'memory';
     state.ready = true;
-    console.log('[PERSISTENCE] No DATABASE_URL: data is kept in memory only and is lost on restart.');
+    console.log('[PERSISTENCE] No SCHOOL_DATABASE_URL: data is kept in memory only and is lost on restart.');
     return status();
   }
   let lastErr = null;
@@ -262,12 +263,12 @@ async function init() {
     }
   }
   state.lastError = lastErr ? lastErr.message : 'unknown error';
-  if (String(process.env.DATABASE_REQUIRED || '').toLowerCase() === 'true') {
-    throw new Error(`DATABASE_REQUIRED=true but PostgreSQL is unreachable: ${state.lastError}`);
+  if (String(env('DATABASE_REQUIRED') || '').toLowerCase() === 'true') {
+    throw new Error(`SCHOOL_DATABASE_REQUIRED=true but PostgreSQL is unreachable: ${state.lastError}`);
   }
   state.mode = 'memory-fallback';
   state.ready = true;
-  console.error('[PERSISTENCE] PostgreSQL is unreachable. RUNNING WITHOUT SAVED DATA: changes are lost on restart. Fix DATABASE_URL and restart. (Set DATABASE_REQUIRED=true to refuse to start instead.)');
+  console.error('[PERSISTENCE] PostgreSQL is unreachable. RUNNING WITHOUT SAVED DATA: changes are lost on restart. Fix SCHOOL_DATABASE_URL and restart. (Set SCHOOL_DATABASE_REQUIRED=true to refuse to start instead.)');
   return status();
 }
 

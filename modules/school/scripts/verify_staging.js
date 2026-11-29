@@ -11,12 +11,18 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const targetUrl = process.argv[2] || process.env.STAGING_URL || '';
+// Usage: node scripts/verify_staging.js <url> [--merged]
+// --merged (or VERIFY_MERGED=true): the target is unisole-engine with the school
+// module mounted. Health then lives at /api/school/health and the root check
+// uses /api/platform/modules; every other check uses the legacy /api/* URLs.
+const MERGED = process.argv.includes('--merged') || String(process.env.VERIFY_MERGED || '').toLowerCase() === 'true';
+const targetUrl = process.argv.slice(2).find(a => !a.startsWith('--')) || process.env.STAGING_URL || '';
+const HEALTH_PATH = MERGED ? '/api/school/health' : '/api/health';
 
 console.log('====================================================================');
 console.log('🧪 HAPS-AI SCHOLAR ASSISTANT: STAGING ENVIRONMENT VERIFICATION');
 console.log('====================================================================');
-console.log(`Target Staging URL: ${targetUrl || '(Using Vercel CLI Linked Preview Context)'}`);
+console.log(`Target Staging URL: ${targetUrl || '(Using Vercel CLI Linked Preview Context)'}${MERGED ? '  [merged unisole-engine]' : ''}`);
 console.log(`Timestamp:          ${new Date().toISOString()}`);
 console.log('--------------------------------------------------------------------\n');
 
@@ -127,7 +133,7 @@ function runTest(testName, testFn) {
 // -----------------------------------------------------------------------------
 console.log('⏳ Warming up preview deployment to absorb serverless cold-start...');
 for (let attempt = 1; attempt <= 3; attempt++) {
-  const warmup = makeRequest('/api/health');
+  const warmup = makeRequest(HEALTH_PATH);
   if (warmup.success) {
     console.log('⚡ Deployment warmed up successfully!\n');
     break;
@@ -140,8 +146,8 @@ for (let attempt = 1; attempt <= 3; attempt++) {
 // -----------------------------------------------------------------------------
 
 // TEST 1: API Gateway Health Status
-runTest('API Gateway Health & Curriculum Support (/api/health)', () => {
-  const res = makeRequest('/api/health');
+runTest(`API Gateway Health & Curriculum Support (${HEALTH_PATH})`, () => {
+  const res = makeRequest(HEALTH_PATH);
   if (!res.success) throw new Error(`Request failed: ${res.error}`);
   
   const data = JSON.parse(res.body);
@@ -285,7 +291,14 @@ runTest('Personalized Remedial Formula Verification API (POST /api/assessments/r
 });
 
 // TEST 8: Backend API Gateway Root / App Shell Delivery
-runTest('Backend API Gateway Root / App Shell Delivery', () => {
+runTest(MERGED ? 'Engine platform registry lists the school module as ready' : 'Backend API Gateway Root / App Shell Delivery', () => {
+  if (MERGED) {
+    const reg = makeRequest('/api/platform/modules');
+    if (!reg.success) throw new Error(`Failed to fetch /api/platform/modules: ${reg.error}`);
+    const mod = (JSON.parse(reg.body).modules || []).find(m => m.name === 'school');
+    if (!mod || mod.status !== 'ready') throw new Error(`School module not ready: ${JSON.stringify(mod)}`);
+    return;
+  }
   const res = makeRequest('/', { isHtml: true });
   if (!res.success) throw new Error(`Failed to fetch root: ${res.error}`);
 

@@ -16,11 +16,14 @@ const DRY_RUN = process.argv.includes('--dry-run');
 
 async function main() {
   // Load banks into the in-memory store without opening the app's own pool.
-  const savedUrl = process.env.DATABASE_URL;
+  // SCHOOL_DATABASE_URL (merged engine) wins over DATABASE_URL (standalone).
+  const targetUrl = process.env.SCHOOL_DATABASE_URL || process.env.DATABASE_URL;
+  const saved = { SCHOOL_DATABASE_URL: process.env.SCHOOL_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL };
+  delete process.env.SCHOOL_DATABASE_URL;
   delete process.env.DATABASE_URL;
   const { initDatabase } = require('../src/config/database');
   try { await initDatabase(); } catch (e) { /* in-memory */ }
-  process.env.DATABASE_URL = savedUrl;
+  Object.entries(saved).forEach(([k, v]) => { if (v !== undefined) process.env[k] = v; });
 
   const tenants = require('../src/services/tenantConfigService');
   const content = require('../src/services/canonicalContentService');
@@ -34,13 +37,13 @@ async function main() {
     console.log('[SYNC] --dry-run: no database writes.');
     return;
   }
-  if (!process.env.DATABASE_URL) {
-    console.error('[SYNC] DATABASE_URL is not set. Use --dry-run to preview.');
+  if (!targetUrl) {
+    console.error('[SYNC] SCHOOL_DATABASE_URL (or DATABASE_URL) is not set. Use --dry-run to preview.');
     process.exit(1);
   }
 
   const { Pool } = require('pg');
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const pool = new Pool({ connectionString: targetUrl });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
