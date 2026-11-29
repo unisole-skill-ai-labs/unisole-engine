@@ -2265,6 +2265,112 @@ export const assignmentSubmissions = pgTable(
 
 export type AssignmentSubmission = InferSelectModel<typeof assignmentSubmissions>;
 export type NewAssignmentSubmission = InferInsertModel<typeof assignmentSubmissions>;
+
+export const liveAttendanceSessions = pgTable(
+  "live_attendance_sessions",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    title: varchar({ length: 255 }).notNull(),
+    meetingCode: varchar("meeting_code", { length: 120 }),
+    sessionDate: timestamp("session_date", { withTimezone: true, mode: "string" }).notNull(),
+    durationSeconds: integer("duration_seconds").default(0).notNull(),
+    sourceFileName: varchar("source_file_name", { length: 255 }),
+    sourceFormat: varchar("source_format", { length: 20 }).default("CSV").notNull(),
+    totalParticipantsRaw: integer("total_participants_raw").default(0).notNull(),
+    matchedCount: integer("matched_count").default(0).notNull(),
+    unmatchedCount: integer("unmatched_count").default(0).notNull(),
+    uploadedBy: varchar("uploaded_by", { length: 50 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_live_attendance_sessions_pathway").using("btree", table.pathwayId.asc().nullsLast()),
+    index("idx_live_attendance_sessions_date").using("btree", table.sessionDate.desc().nullsLast()),
+  ]
+);
+
+export const liveAttendanceRecords = pgTable(
+  "live_attendance_records",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    sessionId: varchar("session_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    rawName: varchar("raw_name", { length: 255 }),
+    cleanedName: varchar("cleaned_name", { length: 255 }),
+    status: varchar({ length: 20 }).default("PRESENT").notNull(),
+    firstSeenAt: varchar("first_seen_at", { length: 64 }),
+    attendedDurationSeconds: integer("attended_duration_seconds").default(0).notNull(),
+    attendedPercentage: integer("attended_percentage").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_live_attendance_session_student").using(
+      "btree",
+      table.sessionId.asc().nullsLast(),
+      table.studentId.asc().nullsLast()
+    ),
+    index("idx_live_attendance_records_student").using("btree", table.studentId.asc().nullsLast()),
+    index("idx_live_attendance_records_pathway").using("btree", table.pathwayId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [liveAttendanceSessions.id],
+      name: "fk_live_attendance_records_session",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_live_attendance_records_student",
+    }).onDelete("cascade"),
+  ]
+);
+
+export type LiveAttendanceSession = InferSelectModel<typeof liveAttendanceSessions>;
+export type NewLiveAttendanceSession = InferInsertModel<typeof liveAttendanceSessions>;
+export type LiveAttendanceRecord = InferSelectModel<typeof liveAttendanceRecords>;
+export type NewLiveAttendanceRecord = InferInsertModel<typeof liveAttendanceRecords>;
+
+export const smartboardNotes = pgTable(
+  "smartboard_notes",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    topicId: varchar("topic_id", { length: 120 }),
+    title: varchar({ length: 255 }).notNull(),
+    subject: varchar({ length: 120 }),
+    diagramSpec: jsonb("diagram_spec").default(sql`'{}'::jsonb`).notNull(),
+    steps: jsonb("steps").default(sql`'[]'::jsonb`).notNull(),
+    tip: text(),
+    summary: text(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_smartboard_notes_student").using("btree", table.studentId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_smartboard_notes_student",
+    }).onDelete("cascade"),
+  ]
+);
+
+export type SmartboardNote = InferSelectModel<typeof smartboardNotes>;
+export type NewSmartboardNote = InferInsertModel<typeof smartboardNotes>;
 export type Note = InferSelectModel<typeof notes>;
 export type ProgramManager = InferSelectModel<typeof programManagers>;
 export type Mentor = InferSelectModel<typeof mentors>;
@@ -2341,6 +2447,118 @@ export type NewLead = InferInsertModel<typeof leads>;
 export type NewLeadCallLog = InferInsertModel<typeof leadCallLogs>;
 export type NewSurvey = InferInsertModel<typeof surveys>;
 export type NewSurveyResponse = InferInsertModel<typeof surveyResponses>;
+
+// ============================================================
+// 36. LESSON TRANSCRIPTS & AI GENERATIONS
+// ============================================================
+
+export const lessonTranscripts = pgTable(
+  "lesson_transcripts",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    version: integer().notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    sourceFormat: varchar("source_format", { length: 16 }).notNull(),
+    language: varchar({ length: 16 }).default("en").notNull(),
+    rawText: text("raw_text").notNull(),
+    normalizedText: text("normalized_text").notNull(),
+    segments: jsonb().default([]).notNull(),
+    contentHash: varchar("content_hash", { length: 64 }).notNull(),
+    tokenEstimate: integer("token_estimate").notNull(),
+    wordCount: integer("word_count").default(0).notNull(),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_transcripts_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_transcripts_hash").using("btree", table.contentHash.asc().nullsLast()),
+    unique("uq_lesson_transcripts_lesson_version").on(table.lessonId, table.version),
+    foreignKey({
+      columns: [table.lessonId],
+      foreignColumns: [lessons.id],
+      name: "fk_lesson_transcripts_lesson",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const lessonAiGenerations = pgTable(
+  "lesson_ai_generations",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    transcriptId: varchar("transcript_id", { length: 64 }).notNull(),
+    contentHash: varchar("content_hash", { length: 64 }).notNull(),
+    generationType: varchar("generation_type", { length: 32 }).notNull(),
+    status: varchar({ length: 24 }).default("QUEUED").notNull(),
+    provider: varchar({ length: 32 }),
+    model: varchar({ length: 100 }),
+    promptVersion: varchar("prompt_version", { length: 32 }).notNull(),
+    params: jsonb().default({}).notNull(),
+    paramsHash: varchar("params_hash", { length: 64 }).notNull(),
+    outputJson: jsonb("output_json"),
+    editedJson: jsonb("edited_json"),
+    tokenUsage: jsonb("token_usage"),
+    errorMessage: text("error_message"),
+    publishedLessonId: varchar("published_lesson_id", { length: 50 }),
+    allowStudentDownload: boolean("allow_student_download").default(false).notNull(),
+    publishedBy: varchar("published_by", { length: 64 }),
+    publishedAt: timestamp("published_at", { withTimezone: true, mode: "string" }),
+    updatedBy: varchar("updated_by", { length: 64 }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_ai_gen_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_ai_gen_cache").using(
+      "btree",
+      table.contentHash.asc().nullsLast(),
+      table.generationType.asc().nullsLast(),
+      table.promptVersion.asc().nullsLast(),
+      table.model.asc().nullsLast(),
+      table.paramsHash.asc().nullsLast()
+    ),
+    index("idx_lesson_ai_gen_created_at").using("btree", table.createdAt.asc().nullsLast()),
+    foreignKey({
+      columns: [table.lessonId],
+      foreignColumns: [lessons.id],
+      name: "fk_lesson_ai_gen_lesson",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.transcriptId],
+      foreignColumns: [lessonTranscripts.id],
+      name: "fk_lesson_ai_gen_transcript",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const lessonAiAuditLogs = pgTable(
+  "lesson_ai_audit_logs",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    generationId: varchar("generation_id", { length: 64 }),
+    generationType: varchar("generation_type", { length: 32 }).notNull(),
+    action: varchar({ length: 24 }).notNull(),
+    actorId: varchar("actor_id", { length: 64 }),
+    metadata: jsonb().default({}).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_ai_audit_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_ai_audit_gen").using("btree", table.generationId.asc().nullsLast()),
+  ]
+);
 
 // ============================================================
 // ENUM TYPE ALIASES
