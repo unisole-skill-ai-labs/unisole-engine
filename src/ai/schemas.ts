@@ -112,10 +112,20 @@ export const AssignmentRubricItemSchema = z
   })
   .strict();
 
+export const AssignmentQuestionSchema = z
+  .object({
+    id: safeText(1, 40),
+    question: safeText(5, 1200),
+    marks: z.number().int().min(1).max(100).default(10),
+    hint: safeText(0, 600).optional(),
+  })
+  .strict();
+
 export const AssignmentOutputSchema = z
   .object({
     title: safeText(3, 180),
     brief: safeText(20, 4000),
+    questions: z.array(AssignmentQuestionSchema).min(1).max(15).optional(),
     learning_objectives: z.array(safeText(5, 400)).min(1).max(8),
     deliverables: z.array(safeText(5, 400)).min(1).max(8),
     steps: z.array(safeText(5, 600)).min(1).max(12),

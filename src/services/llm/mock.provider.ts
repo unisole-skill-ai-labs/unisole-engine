@@ -207,6 +207,26 @@ function makeMockAssignment() {
       "Review the PostgreSQL EXPLAIN ANALYZE documentation section on Index Scans.",
       "Use generate_series() to populate deterministic synthetic rows.",
     ],
+    questions: [
+      {
+        id: "q1",
+        question: "Explain why a Sequential Scan can outperform an Index Scan on small tables or low-selectivity predicates.",
+        marks: 10,
+        hint: "Compare random I/O cost vs sequential page reads.",
+      },
+      {
+        id: "q2",
+        question: "Write the SQL command to create a composite B-Tree index for filtering by status and sorting by created_at DESC.",
+        marks: 15,
+        hint: "Order the columns from equality predicate to sort column.",
+      },
+      {
+        id: "q3",
+        question: "Run EXPLAIN ANALYZE before and after adding the index and summarize the execution time and buffer hits difference.",
+        marks: 25,
+        hint: "Include actual time and Buffers: shared hit/read in your report.",
+      },
+    ],
     submission_format: "Git repository URL or Gist link containing SQL scripts and report.md",
   };
 }

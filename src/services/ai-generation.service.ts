@@ -1192,6 +1192,7 @@ export const aiGenerationService = {
         .select({
           itemType: enrollments.itemType,
           itemId: enrollments.itemId,
+          pathwayId: enrollments.pathwayId,
         })
         .from(enrollments)
         .where(and(eq(enrollments.userId, userId), eq(enrollments.status, "ACTIVE")));
@@ -1200,17 +1201,21 @@ export const aiGenerationService = {
         .filter((e) => e.itemType === "COURSE")
         .map((e) => e.itemId)
         .filter((id): id is string => Boolean(id));
-      const pathwayIds = enrRows
-        .filter((e) => e.itemType === "PATHWAY")
-        .map((e) => e.itemId)
-        .filter((id): id is string => Boolean(id));
+      const pathwayKeys = Array.from(
+        new Set(
+          enrRows
+            .filter((e) => e.itemType === "PATHWAY" || Boolean(e.pathwayId))
+            .flatMap((e) => [e.pathwayId, e.itemId])
+            .filter((id): id is string => Boolean(id))
+        )
+      );
 
       let pathwayCourseIds: string[] = [];
-      if (pathwayIds.length > 0) {
+      if (pathwayKeys.length > 0) {
         const pcRows = await db
           .select({ courseId: pathwayCourses.courseId })
           .from(pathwayCourses)
-          .where(inArray(pathwayCourses.pathwayId, pathwayIds));
+          .where(inArray(pathwayCourses.pathwayId, pathwayKeys));
         pathwayCourseIds = pcRows
           .map((r) => r.courseId)
           .filter((id): id is string => Boolean(id));
@@ -1298,7 +1303,7 @@ export const aiGenerationService = {
     languageOverride?: AiLanguage,
     providerOverride?: LlmProvider,
     fallbackOverride?: LlmProvider | null
-  ): Promise<{ lessonId: string; lessonTitle: string; studyBoard: StudyBoardOutput; cached: boolean }> {
+  ): Promise<{ lessonId: string; lessonTitle: string; studyBoard: StudyBoardOutput; shortNotes?: any; cached: boolean }> {
     const [lesson] = await db
       .select({ id: lessons.id, title: lessons.title })
       .from(lessons)
@@ -1347,11 +1352,33 @@ export const aiGenerationService = {
       .orderBy(desc(lessonAiGenerations.createdAt))
       .limit(1);
 
+    const [shortNotesRow] = await db
+      .select({
+        editedJson: lessonAiGenerations.editedJson,
+        outputJson: lessonAiGenerations.outputJson,
+      })
+      .from(lessonAiGenerations)
+      .where(
+        and(
+          eq(lessonAiGenerations.lessonId, lesson.id),
+          eq(lessonAiGenerations.generationType, "SHORT_NOTES"),
+          eq(lessonAiGenerations.status, "PUBLISHED"),
+          isNull(lessonAiGenerations.deletedAt)
+        )
+      )
+      .orderBy(desc(lessonAiGenerations.publishedAt), desc(lessonAiGenerations.createdAt))
+      .limit(1);
+
+    const shortNotes = shortNotesRow
+      ? ((shortNotesRow.editedJson || shortNotesRow.outputJson) as any)
+      : null;
+
     if (cachedRow && (cachedRow.editedJson || cachedRow.outputJson)) {
       return {
         lessonId: lesson.id,
         lessonTitle: lesson.title,
         studyBoard: (cachedRow.editedJson || cachedRow.outputJson) as StudyBoardOutput,
+        shortNotes,
         cached: true,
       };
     }
@@ -1394,6 +1421,7 @@ export const aiGenerationService = {
       lessonId: lesson.id,
       lessonTitle: lesson.title,
       studyBoard: result.data as StudyBoardOutput,
+      shortNotes,
       cached: false,
     };
   },

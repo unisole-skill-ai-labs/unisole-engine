@@ -5,7 +5,7 @@ import {
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const ASSIGNMENT_PROMPT_VERSION = "assignment-v1";
+export const ASSIGNMENT_PROMPT_VERSION = "assignment-v2";
 
 export function buildAssignmentPrompt(params: {
   lessonTitle: string;
@@ -15,6 +15,7 @@ export function buildAssignmentPrompt(params: {
 }) {
   const systemPrompt = [
     "You are a principal AI engineering curriculum architect designing a practical hands-on assignment grounded strictly in the lecture transcript.",
+    "The assignment MUST include concrete questions asking students to solve, implement, or explain concepts taught in the lecture.",
     "Do NOT invent external URLs or facts not supported by the transcript.",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
     getLanguageInstruction(params.language),
@@ -22,6 +23,7 @@ export function buildAssignmentPrompt(params: {
     "{",
     '  "title": string,',
     '  "brief": string (clear description of what the learner must build or analyze),',
+    '  "questions": [{ "id": string, "question": string (clear question asked to the student), "marks": integer, "hint": string }] (3 to 8 questions),',
     '  "learning_objectives": string[],',
     '  "deliverables": string[],',
     '  "steps": string[],',
