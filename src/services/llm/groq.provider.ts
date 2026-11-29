@@ -39,6 +39,12 @@ export class GroqProvider implements LlmProvider {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+      const maxGroqPromptChars = 14000;
+      const safeUserPrompt =
+        req.userPrompt.length > maxGroqPromptChars
+          ? `${req.userPrompt.slice(0, maxGroqPromptChars)}\n</TRANSCRIPT_DATA>`
+          : req.userPrompt;
+
       const url = `${this.baseUrl}/openai/v1/chat/completions`;
       const res = await fetch(url, {
         method: "POST",
@@ -50,7 +56,7 @@ export class GroqProvider implements LlmProvider {
           model: this.model,
           messages: [
             { role: "system", content: req.systemPrompt },
-            { role: "user", content: req.userPrompt },
+            { role: "user", content: safeUserPrompt },
           ],
           response_format: { type: "json_object" },
           temperature: req.temperature ?? 0.2,

@@ -1,7 +1,18 @@
 import { AiLanguage } from "../schemas";
 
-export function sanitizeTranscriptForPrompt(normalizedText: string): string {
-  return normalizedText.replace(/<\/?TRANSCRIPT_DATA>/gi, "[TRANSCRIPT_TAG]");
+export function sanitizeTranscriptForPrompt(
+  normalizedText: string,
+  maxChars = 16000
+): string {
+  const cleaned = normalizedText.replace(/<\/?TRANSCRIPT_DATA>/gi, "[TRANSCRIPT_TAG]");
+  if (cleaned.length <= maxChars) return cleaned;
+  // Keep beginning, middle, and end so key concepts across the full lecture are preserved
+  const part = Math.floor((maxChars - 120) / 3);
+  const start = cleaned.slice(0, part);
+  const midStart = Math.floor((cleaned.length - part) / 2);
+  const middle = cleaned.slice(midStart, midStart + part);
+  const end = cleaned.slice(cleaned.length - part);
+  return `${start}\n...[transcript excerpt]...\n${middle}\n...[transcript excerpt]...\n${end}`;
 }
 
 export function getLanguageInstruction(language: AiLanguage): string {
