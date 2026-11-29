@@ -2,6 +2,7 @@ import { Response } from "express";
 import { authService } from "../services/auth.service";
 import { asyncHandler } from "../middleware/async-handler";
 import { CustomRequest } from "../middleware/auth";
+import { getClientIp } from "../middleware/rate-limiter";
 
 export const authController = {
   checkUser: asyncHandler(async (req: CustomRequest, res: Response) => {
@@ -74,5 +75,20 @@ export const authController = {
       recipient: phone,
       deliveredAt: new Date().toISOString(),
     });
+  }),
+
+  methods: asyncHandler(async (_req: CustomRequest, res: Response) => {
+    res.set("Cache-Control", "public, max-age=30");
+    res.status(200).json(authService.getMethods());
+  }),
+
+  passwordLogin: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await authService.passwordLogin(req.body, getClientIp(req));
+    res.status(200).json(result);
+  }),
+
+  changePassword: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await authService.changePassword(req.user!.id, req.body, getClientIp(req));
+    res.status(200).json(result);
   }),
 };

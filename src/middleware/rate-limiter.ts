@@ -31,11 +31,13 @@ export function createRateLimiter({
   maxRequests = 50,
   message = "Too many requests, please try again later",
   keyGenerator,
+  skipSuccessfulRequests = false,
 }: {
   windowMs?: number;
   maxRequests?: number;
   message?: string;
   keyGenerator?: (req: Request) => string;
+  skipSuccessfulRequests?: boolean;
 }) {
   const store = new Map<string, RateLimitRecord>();
 
@@ -58,9 +60,17 @@ export function createRateLimiter({
     }
 
     const now = Date.now();
-    const record = store.get(key);
+    let record = store.get(key);
     if (!record || now > record.resetTime) {
-      store.set(key, { count: 1, resetTime: now + windowMs });
+      record = { count: skipSuccessfulRequests ? 0 : 1, resetTime: now + windowMs };
+      store.set(key, record);
+      if (skipSuccessfulRequests) {
+        res.on("finish", () => {
+          if (res.statusCode >= 400) {
+            record!.count += 1;
+          }
+        });
+      }
       return next();
     }
 
@@ -75,7 +85,15 @@ export function createRateLimiter({
       return;
     }
 
-    record.count += 1;
+    if (skipSuccessfulRequests) {
+      res.on("finish", () => {
+        if (res.statusCode >= 400) {
+          record!.count += 1;
+        }
+      });
+    } else {
+      record.count += 1;
+    }
     next();
   };
 }
