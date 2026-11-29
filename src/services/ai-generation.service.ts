@@ -197,6 +197,18 @@ async function recordAiAuditLog(params: {
 }
 
 function assignmentToMarkdown(data: AssignmentOutput): string {
+  const questionsBlock: string[] =
+    Array.isArray(data.questions) && data.questions.length > 0
+      ? [
+          "",
+          "## Assignment Questions",
+          ...data.questions.flatMap((q, idx) => [
+            `${idx + 1}. **${q.question}** *(${q.marks ?? 10} Marks)*`,
+            ...(q.hint ? [`   - *Hint:* ${q.hint}`] : []),
+          ]),
+        ]
+      : [];
+
   const lines: string[] = [
     `# ${data.title}`,
     "",
@@ -204,6 +216,7 @@ function assignmentToMarkdown(data: AssignmentOutput): string {
     "",
     `**Estimated Time:** ${data.estimated_time_minutes} minutes`,
     `**Submission Format:** ${data.submission_format}`,
+    ...questionsBlock,
     "",
     "## Learning Objectives",
     ...data.learning_objectives.map((o) => `- ${o}`),
