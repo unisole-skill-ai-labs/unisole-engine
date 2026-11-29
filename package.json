@@ -3,11 +3,18 @@
   "version": "2.0.1",
   "description": "Backend engine for the Unisole EdTech platform",
   "main": "dist/index.js",
+  "workspaces": [
+    "modules/*"
+  ],
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "check:boundaries": "node scripts/check-module-boundaries.mjs",
+    "verify": "npm run typecheck && npm run check:boundaries && npm run test:school",
+    "dev:school": "npm run dev -w @unisole/school",
+    "test:school": "npm run test:all -w @unisole/school",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
     "db:migrate": "node dist/scripts/migrate.js",
@@ -38,6 +45,7 @@
   "dependencies": {
     "@azure/storage-blob": "^12.34.0",
     "@google-cloud/storage": "^8.1.0",
+    "@unisole/school": "^1.0.0",
     "bcryptjs": "^3.0.3",
     "busboy": "^1.6.0",
     "compression": "^1.8.2",

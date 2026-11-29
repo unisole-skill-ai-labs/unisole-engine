@@ -39,6 +39,18 @@ services:
     environment:
       PORT: 3000
       DATABASE_URL: postgres://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-unisole}
+      # ---- Platform modules (src/platform). School module = modules/school at /api/school ----
+      ENABLED_MODULES: ${ENABLED_MODULES:-school}
+      SCHOOL_DATABASE_URL: postgres://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${SCHOOL_DB_NAME:-unisole_school}
+      SCHOOL_DATABASE_SSL: ${SCHOOL_DATABASE_SSL:-false}
+      SCHOOL_DATABASE_REQUIRED: ${SCHOOL_DATABASE_REQUIRED:-true}
+      SCHOOL_LEGACY_ROUTES: ${SCHOOL_LEGACY_ROUTES:-true}
+      SCHOOL_CORS_ORIGIN: ${SCHOOL_CORS_ORIGIN:-}
+      DEFAULT_SCHOOL_ID: ${DEFAULT_SCHOOL_ID:-sch_unisole_001}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
+      WHATSAPP_API_TOKEN: ${WHATSAPP_API_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID}
