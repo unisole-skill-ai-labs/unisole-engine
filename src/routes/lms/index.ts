@@ -4,6 +4,9 @@ import { authMiddleware, CustomRequest, requireRole } from "../../middleware/aut
 import { asyncHandler } from "../../middleware/async-handler";
 import { assignmentAttachmentService } from "../../services/assignment-attachment.service";
 import { lessonResourcesService } from "../../services/lesson-resources.service";
+import { isAiFeaturesEnabled } from "../../services/transcript.service";
+import { lmsService } from "../../services/lms.service";
+import { aiGenerationService } from "../../services/ai-generation.service";
 import {
   assignmentSubmissionsService,
   MAX_SUBMISSION_FILES,
@@ -118,6 +121,32 @@ lmsRouter.get(
   })
 );
 lmsRouter.post("/lessons/:id/video-access", videoController.getVideoAccess);
+
+lmsRouter.get(
+  "/lessons/:id/study-aids",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = [
+      req.user?.role,
+      ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
+      ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
+    ]
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+
+    const studyAids = await aiGenerationService.getPublishedStudentStudyAids(req.params.id);
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.json(studyAids);
+  })
+);
 
 // Progress & Submissions
 lmsRouter.post("/progress", validateBody({ required: ["lessonId"] }), lmsController.markProgress);

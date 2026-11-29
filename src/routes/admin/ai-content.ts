@@ -43,12 +43,14 @@ const transcriptUploadLimiter = rateLimit({
 adminAiStatusRouter.get(
   "/status",
   canManageLessons,
-  asyncHandler(async (_req: CustomRequest, res: Response) => {
+  asyncHandler(async (req: CustomRequest, res: Response) => {
     const enabled = isAiFeaturesEnabled();
+    const usage = enabled ? await aiGenerationService.getUsageStats(req.user?.id) : null;
     res.json({
       enabled,
       provider: enabled ? (process.env.LLM_PROVIDER || "gemini").toLowerCase() : null,
       quizLimits: getQuizLimitsConfig(),
+      usage,
     });
   })
 );
@@ -141,7 +143,7 @@ adminLessonAiRouter.use(canManageLessons, requireAiFeatureEnabled);
 adminLessonAiRouter.post(
   "/generate",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const result = await aiGenerationService.requestQuizGeneration({
+    const result = await aiGenerationService.requestGeneration({
       lessonId: req.params.id,
       userId: req.user?.id,
       input: req.body,
@@ -158,7 +160,8 @@ adminLessonAiRouter.post(
 adminLessonAiRouter.get(
   "/generations",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const generations = await aiGenerationService.listByLesson(req.params.id);
+    const typeFilter = typeof req.query.type === "string" ? (req.query.type.toUpperCase() as any) : undefined;
+    const generations = await aiGenerationService.listByLesson(req.params.id, typeFilter);
     res.json({ generations });
   })
 );
@@ -174,10 +177,11 @@ adminLessonAiRouter.get(
 adminLessonAiRouter.patch(
   "/generations/:genId",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const generation = await aiGenerationService.patchQuizDraft(
+    const generation = await aiGenerationService.patchDraft(
       req.params.id,
       req.params.genId,
-      req.body
+      req.body,
+      req.user?.id
     );
     res.json({ generation });
   })
@@ -186,11 +190,32 @@ adminLessonAiRouter.patch(
 adminLessonAiRouter.post(
   "/generations/:genId/publish",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const result = await aiGenerationService.publishQuizGeneration(
+    const result = await aiGenerationService.publishGeneration(
       req.params.id,
       req.params.genId,
-      req.body
+      req.body,
+      req.user?.id
     );
     res.status(201).json(result);
+  })
+);
+
+adminLessonAiRouter.post(
+  "/generations/:genId/unpublish",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const generation = await aiGenerationService.unpublishGeneration(
+      req.params.id,
+      req.params.genId,
+      req.user?.id
+    );
+    res.json({ generation });
+  })
+);
+
+adminLessonAiRouter.delete(
+  "/generations/:genId",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await aiGenerationService.deleteGeneration(req.params.id, req.params.genId, req.user?.id);
+    res.json({ ok: true });
   })
 );

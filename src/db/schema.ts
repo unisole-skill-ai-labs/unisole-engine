@@ -2397,6 +2397,11 @@ export const lessonAiGenerations = pgTable(
     tokenUsage: jsonb("token_usage"),
     errorMessage: text("error_message"),
     publishedLessonId: varchar("published_lesson_id", { length: 50 }),
+    allowStudentDownload: boolean("allow_student_download").default(false).notNull(),
+    publishedBy: varchar("published_by", { length: 64 }),
+    publishedAt: timestamp("published_at", { withTimezone: true, mode: "string" }),
+    updatedBy: varchar("updated_by", { length: 64 }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
     createdBy: varchar("created_by", { length: 64 }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
@@ -2426,6 +2431,26 @@ export const lessonAiGenerations = pgTable(
       foreignColumns: [lessonTranscripts.id],
       name: "fk_lesson_ai_gen_transcript",
     }).onDelete("cascade"),
+  ]
+);
+
+export const lessonAiAuditLogs = pgTable(
+  "lesson_ai_audit_logs",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    generationId: varchar("generation_id", { length: 64 }),
+    generationType: varchar("generation_type", { length: 32 }).notNull(),
+    action: varchar({ length: 24 }).notNull(),
+    actorId: varchar("actor_id", { length: 64 }),
+    metadata: jsonb().default({}).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_ai_audit_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_ai_audit_gen").using("btree", table.generationId.asc().nullsLast()),
   ]
 );
 

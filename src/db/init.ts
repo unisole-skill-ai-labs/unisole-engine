@@ -1233,6 +1233,32 @@ export async function initializeDatabase() {
         ON "public"."lesson_ai_generations" ("content_hash", "generation_type", "prompt_version", "model", "params_hash");
       CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_created_at"
         ON "public"."lesson_ai_generations" ("created_at");
+
+      ALTER TABLE "public"."lesson_ai_generations"
+        ADD COLUMN IF NOT EXISTS "allow_student_download" boolean DEFAULT false NOT NULL,
+        ADD COLUMN IF NOT EXISTS "published_by" varchar(64),
+        ADD COLUMN IF NOT EXISTS "published_at" timestamptz,
+        ADD COLUMN IF NOT EXISTS "updated_by" varchar(64),
+        ADD COLUMN IF NOT EXISTS "deleted_at" timestamptz;
+
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_published"
+        ON "public"."lesson_ai_generations" ("lesson_id", "generation_type", "status")
+        WHERE "status" = 'PUBLISHED' AND "deleted_at" IS NULL;
+
+      CREATE TABLE IF NOT EXISTS "public"."lesson_ai_audit_logs" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL,
+        "generation_id" varchar(64),
+        "generation_type" varchar(32) NOT NULL,
+        "action" varchar(24) NOT NULL,
+        "actor_id" varchar(64),
+        "metadata" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "created_at" timestamptz DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_audit_lesson"
+        ON "public"."lesson_ai_audit_logs" ("lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_audit_gen"
+        ON "public"."lesson_ai_audit_logs" ("generation_id");
     `);
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
