@@ -80,19 +80,19 @@ export const ShortNotesOutputSchema = z
       )
       .min(1)
       .max(15),
-    takeaways: z.array(safeText(5, 500)).min(2).max(12),
-    common_mistakes: z.array(safeText(5, 500)).min(1).max(10),
+    takeaways: z.array(safeText(3, 500)).min(1).max(12),
+    common_mistakes: z.array(safeText(3, 500)).min(1).max(10),
     quick_check: z
       .array(
         z
           .object({
             question: safeText(5, 500),
-            answer: safeText(3, 800),
+            answer: safeText(2, 800),
           })
           .strict()
       )
-      .min(3)
-      .max(5),
+      .min(1)
+      .max(8),
   })
   .strict();
 
