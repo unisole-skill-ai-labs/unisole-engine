@@ -184,10 +184,14 @@ export const authService = {
       throw new ValidationError("Please provide a valid 10-digit mobile number");
     }
 
-    const existingUser = await usersRepository.getByPhone(normalizedPhone);
     const otpChannel = channel === "WHATSAPP" ? ("WHATSAPP" as const) : ("SMS" as const);
     const result = await otpService.sendOtp(normalizedPhone, otpChannel);
 
+    if (!result.success) {
+      return result;
+    }
+
+    const existingUser = await usersRepository.getByPhone(normalizedPhone);
     return {
       ...result,
       exists: !!existingUser,

@@ -21,6 +21,10 @@ export const authController = {
 
   sendOtp: asyncHandler(async (req: CustomRequest, res: Response) => {
     const result = await authService.sendOtp(req.body);
+    if (!result.success) {
+      res.status(503).json(result);
+      return;
+    }
     res.status(200).json(result);
   }),
 
