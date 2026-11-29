@@ -14,7 +14,7 @@ import {
   LlmProvider,
 } from "./llm";
 
-export const TRANSCRIPT_PIPELINE_VERSION = "chunk-pipeline-v1";
+export const TRANSCRIPT_PIPELINE_VERSION = "chunk-pipeline-v2";
 
 export const SmartboardChunkStepSchema = z.object({
   title: z.string().min(2).max(160),
@@ -192,13 +192,16 @@ export const transcriptPipelineService = {
         for (const rawChunk of rawChunks) {
           const commonWordsList = Array.from(rollingTerms).slice(0, 30);
           const systemPrompt = [
-            "You are a senior AI engineering educator cleaning and structuring a lecture transcript chunk by chunk.",
+            "You are a senior AI engineering educator converting a raw lecture transcript chunk-by-chunk into clean, structured English study material.",
             UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
-            getLanguageInstruction(language),
+            "LANGUAGE REQUIREMENT (CRITICAL): The raw transcript may be in Hindi (Devanagari), Hinglish (Romanized Hindi), or mixed English.",
+            "You MUST translate and normalize ALL content into clear, natural, professional English.",
+            "NEVER output Devanagari script or Romanized Hindi words (e.g., 'aur', 'mein', 'hota hai', 'samjhane ke liye', 'theek hai').",
+            "Keep all technical terms, code identifiers, syntax, and formulas exact in English.",
             "Your job for this chunk:",
             "1. Use the COMMON CONTEXT TERMS and PREVIOUS CHUNK CONTEXT + OVERLAPPING WORDS to fix speech-to-text noise and preserve continuity.",
-            "2. Produce a clean, well-structured explanation of what the teacher taught in THIS chunk (do not repeat the overlap section verbatim; use it only for context).",
-            "3. Build 3-4 concise SmartBoard markerboard steps (1. Concept/Setup -> 2. Mechanics/Formula -> 3. Example/Result -> Tip) so students can learn this chunk sequentially on a white markerboard.",
+            "2. Produce a clean, well-structured English explanation of what the teacher taught in THIS chunk (do not repeat the overlap section verbatim; use it only for context).",
+            "3. Build 3-4 concise English SmartBoard markerboard steps (1. Concept/Setup -> 2. Mechanics/Formula -> 3. Example/Result -> Tip) so students can learn this chunk sequentially on a white markerboard.",
             "Output ONLY valid JSON matching this exact schema:",
             "{",
             '  "title": string,',

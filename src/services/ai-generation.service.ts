@@ -52,6 +52,7 @@ import { getQuizLimitsConfig } from "./transcript.service";
 import {
   buildProcessedTranscriptContext,
   ProcessedTranscriptChunk,
+  TRANSCRIPT_PIPELINE_VERSION,
   transcriptPipelineService,
 } from "./transcript-pipeline.service";
 
@@ -1390,7 +1391,7 @@ export const aiGenerationService = {
       throw new NotFoundError("No transcript cache is available for this lecture yet.");
     }
 
-    const language = (languageOverride || transcript.language || "en") as AiLanguage;
+    const language = (languageOverride || "en") as AiLanguage;
     const paramsHash = computeParamsHash({ language });
     const primaryProvider = providerOverride ?? createLlmProvider();
 
@@ -1398,6 +1399,7 @@ export const aiGenerationService = {
       transcript.processingStatus === "READY" &&
       transcript.processedChunks &&
       typeof transcript.processedChunks === "object" &&
+      (transcript.processedChunks as any).version === TRANSCRIPT_PIPELINE_VERSION &&
       Array.isArray((transcript.processedChunks as any).chunks)
         ? (transcript.processedChunks as any)
         : null;

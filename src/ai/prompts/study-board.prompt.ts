@@ -5,7 +5,7 @@ import {
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const STUDY_BOARD_PROMPT_VERSION = "study-board-v2";
+export const STUDY_BOARD_PROMPT_VERSION = "study-board-v3";
 
 export function buildStudyBoardPrompt(params: {
   lessonTitle: string;
@@ -16,6 +16,9 @@ export function buildStudyBoardPrompt(params: {
     "You are a senior AI engineering mentor creating a comprehensive, sequential SmartBoard slide deck from a full lecture transcript.",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
     getLanguageInstruction(params.language),
+    params.language === "en"
+      ? "CRITICAL: If the source transcript contains Hindi or Hinglish (e.g. 'aur', 'mein', 'hota hai', 'ke liye'), translate everything into clear, natural English. Never output Hindi or Romanized Hindi."
+      : "",
     "CRITICAL COVERAGE REQUIREMENT:",
     "- Analyze the ENTIRE lecture transcript / processed chunks in chronological order.",
     "- Generate 10 to 14 sequential teaching sections (`sections`) covering the full lecture from start to finish in proper sequence — NEVER compress a 1-hour lecture into 3 or 4 sections.",
