@@ -2343,6 +2343,93 @@ export type NewSurvey = InferInsertModel<typeof surveys>;
 export type NewSurveyResponse = InferInsertModel<typeof surveyResponses>;
 
 // ============================================================
+// 36. LESSON TRANSCRIPTS & AI GENERATIONS
+// ============================================================
+
+export const lessonTranscripts = pgTable(
+  "lesson_transcripts",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    version: integer().notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    sourceFormat: varchar("source_format", { length: 16 }).notNull(),
+    language: varchar({ length: 16 }).default("en").notNull(),
+    rawText: text("raw_text").notNull(),
+    normalizedText: text("normalized_text").notNull(),
+    segments: jsonb().default([]).notNull(),
+    contentHash: varchar("content_hash", { length: 64 }).notNull(),
+    tokenEstimate: integer("token_estimate").notNull(),
+    wordCount: integer("word_count").default(0).notNull(),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_transcripts_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_transcripts_hash").using("btree", table.contentHash.asc().nullsLast()),
+    unique("uq_lesson_transcripts_lesson_version").on(table.lessonId, table.version),
+    foreignKey({
+      columns: [table.lessonId],
+      foreignColumns: [lessons.id],
+      name: "fk_lesson_transcripts_lesson",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const lessonAiGenerations = pgTable(
+  "lesson_ai_generations",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    transcriptId: varchar("transcript_id", { length: 64 }).notNull(),
+    contentHash: varchar("content_hash", { length: 64 }).notNull(),
+    generationType: varchar("generation_type", { length: 32 }).notNull(),
+    status: varchar({ length: 24 }).default("QUEUED").notNull(),
+    provider: varchar({ length: 32 }),
+    model: varchar({ length: 100 }),
+    promptVersion: varchar("prompt_version", { length: 32 }).notNull(),
+    params: jsonb().default({}).notNull(),
+    paramsHash: varchar("params_hash", { length: 64 }).notNull(),
+    outputJson: jsonb("output_json"),
+    editedJson: jsonb("edited_json"),
+    tokenUsage: jsonb("token_usage"),
+    errorMessage: text("error_message"),
+    publishedLessonId: varchar("published_lesson_id", { length: 50 }),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_lesson_ai_gen_lesson").using("btree", table.lessonId.asc().nullsLast()),
+    index("idx_lesson_ai_gen_cache").using(
+      "btree",
+      table.contentHash.asc().nullsLast(),
+      table.generationType.asc().nullsLast(),
+      table.promptVersion.asc().nullsLast(),
+      table.model.asc().nullsLast(),
+      table.paramsHash.asc().nullsLast()
+    ),
+    index("idx_lesson_ai_gen_created_at").using("btree", table.createdAt.asc().nullsLast()),
+    foreignKey({
+      columns: [table.lessonId],
+      foreignColumns: [lessons.id],
+      name: "fk_lesson_ai_gen_lesson",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.transcriptId],
+      foreignColumns: [lessonTranscripts.id],
+      name: "fk_lesson_ai_gen_transcript",
+    }).onDelete("cascade"),
+  ]
+);
+
+// ============================================================
 // ENUM TYPE ALIASES
 // ============================================================
 

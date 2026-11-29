@@ -1179,6 +1179,62 @@ export async function initializeDatabase() {
         ADD COLUMN IF NOT EXISTS "links" jsonb DEFAULT '[]'::jsonb NOT NULL;
     `);
 
+    // 18c. Lesson Transcripts & AI Generations (idempotent, additive)
+    await execSqlSafe("lesson_transcripts_and_ai_generations", `
+      CREATE TABLE IF NOT EXISTS "public"."lesson_transcripts" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL REFERENCES "public"."lessons"("id") ON DELETE CASCADE,
+        "version" integer NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "source_format" varchar(16) NOT NULL,
+        "language" varchar(16) DEFAULT 'en' NOT NULL,
+        "raw_text" text NOT NULL,
+        "normalized_text" text NOT NULL,
+        "segments" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "content_hash" varchar(64) NOT NULL,
+        "token_estimate" integer NOT NULL,
+        "word_count" integer DEFAULT 0 NOT NULL,
+        "created_by" varchar(64),
+        "created_at" timestamptz DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_lesson_transcripts_lesson_version" UNIQUE ("lesson_id", "version")
+      );
+      CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_lesson"
+        ON "public"."lesson_transcripts" ("lesson_id");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_hash"
+        ON "public"."lesson_transcripts" ("content_hash");
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_lesson_transcripts_active_per_lesson"
+        ON "public"."lesson_transcripts" ("lesson_id")
+        WHERE "is_active" = true;
+
+      CREATE TABLE IF NOT EXISTS "public"."lesson_ai_generations" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL REFERENCES "public"."lessons"("id") ON DELETE CASCADE,
+        "transcript_id" varchar(64) NOT NULL REFERENCES "public"."lesson_transcripts"("id") ON DELETE CASCADE,
+        "content_hash" varchar(64) NOT NULL,
+        "generation_type" varchar(32) NOT NULL,
+        "status" varchar(24) DEFAULT 'QUEUED' NOT NULL,
+        "provider" varchar(32),
+        "model" varchar(100),
+        "prompt_version" varchar(32) NOT NULL,
+        "params" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "params_hash" varchar(64) NOT NULL,
+        "output_json" jsonb,
+        "edited_json" jsonb,
+        "token_usage" jsonb,
+        "error_message" text,
+        "published_lesson_id" varchar(50),
+        "created_by" varchar(64),
+        "created_at" timestamptz DEFAULT now() NOT NULL,
+        "updated_at" timestamptz DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_lesson"
+        ON "public"."lesson_ai_generations" ("lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_cache"
+        ON "public"."lesson_ai_generations" ("content_hash", "generation_type", "prompt_version", "model", "params_hash");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_created_at"
+        ON "public"."lesson_ai_generations" ("created_at");
+    `);
+
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
       await execSqlSafe("backfill_legacy_lesson_types", LEGACY_BACKFILL_UPDATE_SQL);
       console.log("[DB-INIT] ✅ Ran opt-in legacy lesson type backfill (RUN_LEGACY_TYPE_BACKFILL=true).");
