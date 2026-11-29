@@ -5,6 +5,7 @@ import { validateBody } from "../../middleware/validate";
 import { CustomRequest, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { adminVideosRouter } from "./videos";
+import { adminLessonTranscriptRouter } from "./ai-content";
 import {
   ATTACHMENT_MAX_BYTES,
   assignmentAttachmentService,
@@ -36,6 +37,7 @@ const attachmentUploadLimiter = rateLimit({
 });
 
 adminLessonsRouter.use("/:id/video", adminVideosRouter);
+adminLessonsRouter.use("/:id/transcript", adminLessonTranscriptRouter);
 
 adminLessonsRouter.post(
   "/:id/attachment",
