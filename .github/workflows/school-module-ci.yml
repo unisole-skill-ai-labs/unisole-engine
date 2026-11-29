@@ -1,0 +1,117 @@
+# School team CI: runs only when modules/school changes.
+# (Ported from the old school-student-system-backend repo's ci.yml.)
+name: School Module CI
+
+on:
+  pull_request:
+    paths:
+      - "modules/school/**"
+      - "package-lock.json"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  unit-integration:
+    name: School unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: All school test suites + module contract
+        run: npm run test:school
+
+  standalone-live-server:
+    name: Standalone server smoke, math bank and staging checklist
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Boot standalone school server on 5050 and run tests
+        working-directory: modules/school
+        run: |
+          node src/server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:5050/api/health >/dev/null && break; sleep 1; done
+          curl -sf http://localhost:5050/api/health
+          npm run test:math-bank
+          node scripts/verify_staging.js http://localhost:5050
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: school-standalone-server-log
+          path: modules/school/server.log
+          if-no-files-found: ignore
+
+  postgres-persistence:
+    name: School PostgreSQL persistence and schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: haps_admin
+          POSTGRES_PASSWORD: haps_secure_password_2026
+          POSTGRES_DB: haps_scholar_db
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      SCHOOL_DATABASE_URL: postgres://haps_admin:haps_secure_password_2026@localhost:5432/haps_scholar_db
+      SCHOOL_DATABASE_SSL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Apply schema, seed and curriculum sync
+        working-directory: modules/school
+        env:
+          PGPASSWORD: haps_secure_password_2026
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          psql -h localhost -U haps_admin -d haps_scholar_db -f database/schema.sql
+          psql -h localhost -U haps_admin -d haps_scholar_db -f database/seed_data.sql
+          node scripts/sync_curriculum_content.js
+      - name: Persistence round-trip test (throw-away database)
+        working-directory: modules/school
+        env:
+          TEST_DATABASE_URL: postgres://haps_admin:haps_secure_password_2026@localhost:5432/haps_scholar_db
+          DATABASE_SSL: "false"
+        run: npm run test:postgres
+
+  voice-network:
+    name: Voice tutor (network dependent, non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - working-directory: modules/school
+        run: node scripts/test_voice_tutor_hinglish.js
