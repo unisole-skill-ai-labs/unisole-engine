@@ -125,7 +125,7 @@ export const AssignmentOutputSchema = z
   .object({
     title: safeText(3, 180),
     brief: safeText(10, 4000),
-    questions: z.array(AssignmentQuestionSchema).min(1).max(12),
+    questions: z.array(AssignmentQuestionSchema).min(0).max(12).optional().default([]),
     learning_objectives: z.array(safeText(3, 400)).min(1).max(10),
     deliverables: z.array(safeText(3, 400)).min(1).max(10),
     steps: z.array(safeText(3, 600)).min(1).max(12),
