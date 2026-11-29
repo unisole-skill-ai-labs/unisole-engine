@@ -24,6 +24,7 @@ import { errorHandler } from "./middleware/error-handler";
 import { setupPresentationSocket } from "./socket/presentation.socket";
 import { pool, db } from "./db";
 import { initializeDatabase } from "./db/init";
+import { markStaleProcessingGenerationsFailed } from "./services/ai-generation.service";
 import path from "path";
 import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -96,6 +97,15 @@ async function bootstrap() {
 
     // 1. Direct Idempotent DDL Execution (Guarantees all tables, sequences, enums, FKs, and columns exist)
     await initializeDatabase();
+
+    try {
+      const recovered = await markStaleProcessingGenerationsFailed();
+      if (recovered > 0) {
+        console.warn(`[BOOTSTRAP] Marked ${recovered} stale AI generation job(s) as FAILED.`);
+      }
+    } catch (aiBootErr: any) {
+      console.warn("[BOOTSTRAP] Warning recovering stale AI generations:", aiBootErr?.message || aiBootErr);
+    }
 
     // 2. Run Drizzle ORM official migrations if available
     try {

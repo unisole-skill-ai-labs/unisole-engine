@@ -10,9 +10,11 @@ import {
   isAiFeaturesEnabled,
   transcriptService,
 } from "../../services/transcript.service";
+import { aiGenerationService } from "../../services/ai-generation.service";
 
 export const adminAiStatusRouter: Router = Router();
 export const adminLessonTranscriptRouter: Router = Router({ mergeParams: true });
+export const adminLessonAiRouter: Router = Router({ mergeParams: true });
 
 const canManageLessons = requireRole([
   "SUPER_ADMIN",
@@ -124,5 +126,64 @@ adminLessonTranscriptRouter.get(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const versions = await transcriptService.listVersions(req.params.id);
     res.json({ versions });
+  })
+);
+
+adminLessonAiRouter.use(canManageLessons, requireAiFeatureEnabled);
+
+adminLessonAiRouter.post(
+  "/generate",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await aiGenerationService.requestQuizGeneration({
+      lessonId: req.params.id,
+      userId: req.user?.id,
+      input: req.body,
+    });
+    res.status(202).json({
+      generationId: result.generation.id,
+      status: result.generation.status,
+      cached: result.cached,
+      generation: result.generation,
+    });
+  })
+);
+
+adminLessonAiRouter.get(
+  "/generations",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const generations = await aiGenerationService.listByLesson(req.params.id);
+    res.json({ generations });
+  })
+);
+
+adminLessonAiRouter.get(
+  "/generations/:genId",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const generation = await aiGenerationService.getById(req.params.id, req.params.genId);
+    res.json({ generation });
+  })
+);
+
+adminLessonAiRouter.patch(
+  "/generations/:genId",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const generation = await aiGenerationService.patchQuizDraft(
+      req.params.id,
+      req.params.genId,
+      req.body
+    );
+    res.json({ generation });
+  })
+);
+
+adminLessonAiRouter.post(
+  "/generations/:genId/publish",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await aiGenerationService.publishQuizGeneration(
+      req.params.id,
+      req.params.genId,
+      req.body
+    );
+    res.status(201).json(result);
   })
 );
