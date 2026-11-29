@@ -325,11 +325,17 @@ export class MockLlmProvider implements LlmProvider {
       const sys = req.systemPrompt || "";
       const usr = req.userPrompt || "";
       const isHindi = /Language:\s*hi\b/i.test(usr) || /[\u0900-\u097F]/.test(usr);
-      if (sys.includes("quick_check")) {
+      if (sys.includes("quick_check") || usr.includes("Generation Type: SHORT_NOTES")) {
         rawJson = JSON.stringify(makeMockShortNotes(isHindi));
-      } else if (sys.includes("rubric") && sys.includes("submission_format")) {
+      } else if (
+        (sys.includes("rubric") && sys.includes("submission_format")) ||
+        usr.includes("Generation Type: ASSIGNMENT")
+      ) {
         rawJson = JSON.stringify(makeMockAssignment());
-      } else if (sys.includes("worked_example") && sys.includes("misconceptions")) {
+      } else if (
+        (sys.includes("worked_example") && sys.includes("misconceptions")) ||
+        usr.includes("Generation Type: STUDY_BOARD")
+      ) {
         rawJson = JSON.stringify(makeMockStudyBoard());
       } else {
         rawJson = JSON.stringify(DEFAULT_MOCK_QUIZ);
