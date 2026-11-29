@@ -17,6 +17,7 @@ export const usersRepository = {
     mentorId?: string;
     assigned?: "ASSIGNED" | "UNASSIGNED";
     status?: "ON_TRACK" | "AT_RISK" | "INACTIVE";
+    passwordFilter?: "HAS_PASSWORD" | "MUST_CHANGE" | "EXPIRED";
     limit?: number;
     offset?: number;
   }): Promise<{ items: any[]; total: number } | any[]> {
@@ -121,6 +122,14 @@ export const usersRepository = {
       )`);
     }
 
+    if (filters?.passwordFilter === "HAS_PASSWORD") {
+      whereClauses.push(sql`u.password IS NOT NULL`);
+    } else if (filters?.passwordFilter === "MUST_CHANGE") {
+      whereClauses.push(sql`u.password IS NOT NULL AND u.must_change_password = true`);
+    } else if (filters?.passwordFilter === "EXPIRED") {
+      whereClauses.push(sql`u.password IS NOT NULL AND u.password_expires_at IS NOT NULL AND u.password_expires_at <= NOW()`);
+    }
+
     const whereSql = whereClauses.length > 0 ? sql`WHERE ${sql.join(whereClauses, sql` AND `)}` : sql``;
 
     // Get total count matching filters
@@ -155,6 +164,7 @@ export const usersRepository = {
           (u.locked_until IS NOT NULL AND u.locked_until > NOW()) as "isLocked",
           u.locked_until as "lockedUntil",
           u.password_expires_at as "passwordExpiresAt",
+          (u.password IS NOT NULL AND u.password_expires_at IS NOT NULL AND u.password_expires_at <= NOW()) as "isPasswordExpired",
           u.signup_source as "signupSource",
           u.signup_session_code as "signupSessionCode",
           u.metadata,
