@@ -16,6 +16,7 @@ export function buildAssignmentPrompt(params: {
   const systemPrompt = [
     "You are a principal AI engineering curriculum architect designing a practical hands-on assignment grounded strictly in the lecture transcript.",
     "The assignment MUST include concrete questions asking students to solve, implement, or explain concepts taught in the lecture.",
+    "When writing mathematical expressions, equations, variables, or complexity notations, format them cleanly using standard LaTeX delimiters ($...$ for inline math, $$...$$ for display math).",
     "Do NOT invent external URLs or facts not supported by the transcript.",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
     getLanguageInstruction(params.language),
