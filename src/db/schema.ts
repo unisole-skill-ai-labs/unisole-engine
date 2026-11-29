@@ -2265,6 +2265,80 @@ export const assignmentSubmissions = pgTable(
 
 export type AssignmentSubmission = InferSelectModel<typeof assignmentSubmissions>;
 export type NewAssignmentSubmission = InferInsertModel<typeof assignmentSubmissions>;
+
+export const liveAttendanceSessions = pgTable(
+  "live_attendance_sessions",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    title: varchar({ length: 255 }).notNull(),
+    meetingCode: varchar("meeting_code", { length: 120 }),
+    sessionDate: timestamp("session_date", { withTimezone: true, mode: "string" }).notNull(),
+    durationSeconds: integer("duration_seconds").default(0).notNull(),
+    sourceFileName: varchar("source_file_name", { length: 255 }),
+    sourceFormat: varchar("source_format", { length: 20 }).default("CSV").notNull(),
+    totalParticipantsRaw: integer("total_participants_raw").default(0).notNull(),
+    matchedCount: integer("matched_count").default(0).notNull(),
+    unmatchedCount: integer("unmatched_count").default(0).notNull(),
+    uploadedBy: varchar("uploaded_by", { length: 50 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_live_attendance_sessions_pathway").using("btree", table.pathwayId.asc().nullsLast()),
+    index("idx_live_attendance_sessions_date").using("btree", table.sessionDate.desc().nullsLast()),
+  ]
+);
+
+export const liveAttendanceRecords = pgTable(
+  "live_attendance_records",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    sessionId: varchar("session_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    rawName: varchar("raw_name", { length: 255 }),
+    cleanedName: varchar("cleaned_name", { length: 255 }),
+    status: varchar({ length: 20 }).default("PRESENT").notNull(),
+    firstSeenAt: varchar("first_seen_at", { length: 64 }),
+    attendedDurationSeconds: integer("attended_duration_seconds").default(0).notNull(),
+    attendedPercentage: integer("attended_percentage").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_live_attendance_session_student").using(
+      "btree",
+      table.sessionId.asc().nullsLast(),
+      table.studentId.asc().nullsLast()
+    ),
+    index("idx_live_attendance_records_student").using("btree", table.studentId.asc().nullsLast()),
+    index("idx_live_attendance_records_pathway").using("btree", table.pathwayId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [liveAttendanceSessions.id],
+      name: "fk_live_attendance_records_session",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_live_attendance_records_student",
+    }).onDelete("cascade"),
+  ]
+);
+
+export type LiveAttendanceSession = InferSelectModel<typeof liveAttendanceSessions>;
+export type NewLiveAttendanceSession = InferInsertModel<typeof liveAttendanceSessions>;
+export type LiveAttendanceRecord = InferSelectModel<typeof liveAttendanceRecords>;
+export type NewLiveAttendanceRecord = InferInsertModel<typeof liveAttendanceRecords>;
 export type Note = InferSelectModel<typeof notes>;
 export type ProgramManager = InferSelectModel<typeof programManagers>;
 export type Mentor = InferSelectModel<typeof mentors>;
