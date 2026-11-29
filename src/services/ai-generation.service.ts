@@ -1472,7 +1472,7 @@ export const aiGenerationService = {
         systemPrompt: promptBundle.systemPrompt,
         userPrompt: promptBundle.userPrompt,
         temperature: 0.2,
-        maxOutputTokens: 4096,
+        maxOutputTokens: 8192,
       },
       getOutputSchemaForType("STUDY_BOARD"),
       {
