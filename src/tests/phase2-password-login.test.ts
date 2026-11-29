@@ -256,6 +256,47 @@ async function run() {
 
     const newMe = await reqJson(baseUrl, "GET", "/api/auth/me", undefined, changeRes.body.token);
     assert.equal(newMe.status, 200);
+    assert.equal(newMe.body.hasPassword, true);
+
+    // 12b. Forced change clears passwordExpiresAt and mustChangePassword in DB so new password never expires
+    const [afterChangeRow] = await db
+      .select({ mustChangePassword: users.mustChangePassword, passwordExpiresAt: users.passwordExpiresAt })
+      .from(users)
+      .where(eq(users.id, testStudentId));
+    assert.equal(afterChangeRow.mustChangePassword, false);
+    assert.equal(afterChangeRow.passwordExpiresAt, null, "New password must never expire after forced change");
+
+    // 12c. Student who has a password can still log in with OTP (with SSO), and password remains valid
+    const otpWithPwdSend = await reqJson(baseUrl, "POST", "/api/auth/send-otp", { phone: testPhone, channel: "SMS" });
+    assert.equal(otpWithPwdSend.status, 200);
+    const otpWithPwdVerify = await reqJson(baseUrl, "POST", "/api/auth/verify-otp", { phone: testPhone, otp: "1234" });
+    assert.equal(otpWithPwdVerify.status, 200);
+    assert.ok(otpWithPwdVerify.body.token);
+    const otpSsoCreate = await reqJson(baseUrl, "POST", "/api/auth/sso/create", {}, otpWithPwdVerify.body.token);
+    assert.equal(otpSsoCreate.status, 200);
+    const otpSsoEx = await reqJson(baseUrl, "POST", "/api/auth/sso/exchange", { code: otpSsoCreate.body.code });
+    assert.equal(otpSsoEx.status, 200);
+    const pwdStillWorks = await reqJson(baseUrl, "POST", "/api/auth/password-login", {
+      phone: testPhone,
+      password: "NewStrongPass99",
+    });
+    assert.equal(pwdStillWorks.status, 200);
+
+    // 12d. Failed-password lockout affects ONLY password login, never OTP
+    await db
+      .update(users)
+      .set({ failedLoginCount: 5, lockedUntil: new Date(Date.now() + 10 * 60_000).toISOString() })
+      .where(eq(users.id, testStudentId));
+    const pwdBlocked = await reqJson(baseUrl, "POST", "/api/auth/password-login", {
+      phone: testPhone,
+      password: "NewStrongPass99",
+    });
+    assert.equal(pwdBlocked.status, 429);
+    const otpDuringLockSend = await reqJson(baseUrl, "POST", "/api/auth/send-otp", { phone: testPhone, channel: "SMS" });
+    assert.equal(otpDuringLockSend.status, 200);
+    const otpDuringLockVerify = await reqJson(baseUrl, "POST", "/api/auth/verify-otp", { phone: testPhone, otp: "1234" });
+    assert.equal(otpDuringLockVerify.status, 200);
+    await reqJson(baseUrl, "POST", `/api/admin/students/${testStudentId}/unlock`, {}, adminToken);
 
     // 13. Bulk password cap (> 100) & valid bulk
     const overCapIds = Array.from({ length: 101 }, (_, i) => `id_${i}`);
@@ -279,10 +320,23 @@ async function run() {
     assert.equal(bulkOkRes.body.count, 1);
     assert.equal(bulkOkRes.body.items[0].temporaryPassword.length, 10);
 
-    // 14. Clear password
+    // 14. Clear password & confirm student with no admin-set password cannot set one via change-password (403)
     const clearRes = await reqJson(baseUrl, "DELETE", `/api/admin/students/${testStudentId}/password`, undefined, adminToken);
     assert.equal(clearRes.status, 200);
     assert.equal(clearRes.body.cleared, true);
+
+    const otpNoPwdSend = await reqJson(baseUrl, "POST", "/api/auth/send-otp", { phone: testPhone, channel: "SMS" });
+    assert.equal(otpNoPwdSend.status, 200);
+    const otpNoPwdVerify = await reqJson(baseUrl, "POST", "/api/auth/verify-otp", { phone: testPhone, otp: "1234" });
+    assert.equal(otpNoPwdVerify.status, 200);
+    const selfSetAttempt = await reqJson(
+      baseUrl,
+      "POST",
+      "/api/auth/change-password",
+      { newPassword: "StudentSelfSet99" },
+      otpNoPwdVerify.body.token
+    );
+    assert.equal(selfSetAttempt.status, 403, "Student without admin-set password must be forbidden from setting one");
 
     // 15. OTP login still works
     const otpSend = await reqJson(baseUrl, "POST", "/api/auth/send-otp", { phone: testPhone, channel: "SMS" });

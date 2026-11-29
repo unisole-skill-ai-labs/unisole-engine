@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { db, pool } from "../db";
 import { users, User, colleges, branches } from "../db/schema";
-import { HttpError, ValidationError, NotFoundError, UnauthorizedError } from "../errors";
+import { HttpError, ValidationError, NotFoundError, UnauthorizedError, ForbiddenError } from "../errors";
 import { usersRepository } from "../repositories/users.repository";
 import { leadsRepository } from "../repositories/leads.repository";
 import { collegesRepository } from "../repositories/colleges.repository";
@@ -575,6 +575,7 @@ export const authService = {
         const { password: _p, ...safeUser } = user;
         return {
           ...safeUser,
+          hasPassword: Boolean(user.password),
           token: tokens.token,
           accessToken: tokens.accessToken,
         };
@@ -823,7 +824,7 @@ export const authService = {
     const { password: _p, ...safeUser } = user;
     return {
       ...tokens,
-      user: safeUser,
+      user: { ...safeUser, hasPassword: Boolean(user.password) },
       mustChangePassword: Boolean(user.mustChangePassword),
     };
   },
@@ -838,7 +839,13 @@ export const authService = {
       throw new UnauthorizedError("Account is inactive or not found");
     }
 
-    if (!user.mustChangePassword && user.password) {
+    if (!user.password) {
+      throw new ForbiddenError(
+        "Password login is not enabled for your account. Please ask an admin to set a temporary password."
+      );
+    }
+
+    if (!user.mustChangePassword) {
       if (!body.currentPassword || typeof body.currentPassword !== "string") {
         throw new ValidationError("Current password is required");
       }
@@ -882,7 +889,7 @@ export const authService = {
     const { password: _p, ...safeUser } = updatedUser;
     return {
       ...tokens,
-      user: safeUser,
+      user: { ...safeUser, hasPassword: true },
       mustChangePassword: false,
     };
   },

@@ -16,6 +16,7 @@ export const usersController = {
       mentorId,
       assigned,
       status,
+      passwordFilter,
       page,
       limit,
       paginated,
@@ -66,6 +67,7 @@ export const usersController = {
       mentorId: mentorId ? String(mentorId) : undefined,
       assigned: assigned ? (String(assigned) as any) : undefined,
       status: status ? (String(status) as any) : undefined,
+      passwordFilter: passwordFilter ? (String(passwordFilter) as any) : undefined,
       limit: limitNum,
       offset: offsetNum,
     });
