@@ -443,6 +443,11 @@ export const users = pgTable(
     phone: varchar({ length: 20 }).notNull(),
     username: varchar({ length: 100 }),
     password: varchar({ length: 255 }),
+    mustChangePassword: boolean("must_change_password").default(false).notNull(),
+    passwordUpdatedAt: timestamp("password_updated_at", { withTimezone: true, mode: "string" }),
+    failedLoginCount: integer("failed_login_count").default(0).notNull(),
+    lockedUntil: timestamp("locked_until", { withTimezone: true, mode: "string" }),
+    passwordExpiresAt: timestamp("password_expires_at", { withTimezone: true, mode: "string" }),
     name: varchar({ length: 150 }),
     email: varchar({ length: 255 }),
     avatar: text(),
@@ -2557,6 +2562,24 @@ export const lessonAiAuditLogs = pgTable(
   (table) => [
     index("idx_lesson_ai_audit_lesson").using("btree", table.lessonId.asc().nullsLast()),
     index("idx_lesson_ai_audit_gen").using("btree", table.generationId.asc().nullsLast()),
+  ]
+);
+
+export const authAuditLogs = pgTable(
+  "auth_audit_logs",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    actorUserId: varchar("actor_user_id", { length: 50 }),
+    targetUserId: varchar("target_user_id", { length: 50 }),
+    action: varchar({ length: 64 }).notNull(),
+    ip: varchar({ length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_auth_audit_target").using("btree", table.targetUserId.asc().nullsLast()),
+    index("idx_auth_audit_created").using("btree", table.createdAt.asc().nullsLast()),
   ]
 );
 
