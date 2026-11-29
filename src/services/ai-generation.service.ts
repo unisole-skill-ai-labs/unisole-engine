@@ -31,7 +31,16 @@ import {
   moduleLessons,
 } from "../db/schema";
 import { HttpError, NotFoundError, ValidationError } from "../errors";
-import { lessonsService } from "./lessons.service";
+import {
+  lessonsService,
+} from "./lessons.service";
+import {
+  courses,
+  courseModules,
+  enrollments,
+  modules,
+  pathwayCourses,
+} from "../db/schema";
 import {
   createLlmProvider,
   generateStructuredWithFallback,
@@ -674,6 +683,104 @@ export const aiGenerationService = {
     return toDto(updated);
   },
 
+  async refineDraftWithPrompt(
+    lessonId: string,
+    generationId: string,
+    instruction: string,
+    userId?: string,
+    providerOverride?: LlmProvider,
+    fallbackOverride?: LlmProvider | null
+  ): Promise<AiGenerationDto> {
+    const cleanInstruction = String(instruction || "").trim();
+    if (cleanInstruction.length < 3 || cleanInstruction.length > 1000) {
+      throw new ValidationError("Refinement prompt must be between 3 and 1000 characters.");
+    }
+
+    const [existing] = await db
+      .select()
+      .from(lessonAiGenerations)
+      .where(
+        and(
+          eq(lessonAiGenerations.id, generationId),
+          eq(lessonAiGenerations.lessonId, lessonId),
+          isNull(lessonAiGenerations.deletedAt)
+        )
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundError("AI generation not found");
+    }
+    if (existing.status !== "DRAFT" && existing.status !== "PUBLISHED") {
+      throw new ValidationError(`Cannot refine generation in status ${existing.status}`);
+    }
+
+    const [transcript] = await db
+      .select()
+      .from(lessonTranscripts)
+      .where(eq(lessonTranscripts.id, existing.transcriptId))
+      .limit(1);
+
+    const genType = existing.generationType as AiGenerationType;
+    const schema = getOutputSchemaForType(genType);
+    const currentJson = existing.editedJson || existing.outputJson;
+
+    const systemPrompt = [
+      "You are refining an existing educational AI draft based on an admin's update prompt.",
+      "Keep all content grounded in the lecture transcript and preserve the exact required JSON schema with NO extra keys.",
+      "Never output HTML tags, <script>, <svg>, or inline event handlers.",
+      "Return ONLY valid JSON.",
+    ].join("\n");
+
+    const userPrompt = [
+      `Generation Type: ${genType}`,
+      `Admin Update Instruction: ${cleanInstruction}`,
+      "",
+      "Current Draft JSON:",
+      JSON.stringify(currentJson),
+      "",
+      "<TRANSCRIPT_DATA>",
+      String(transcript?.normalizedText || "").replace(/<\/?TRANSCRIPT_DATA>/gi, "[TRANSCRIPT_TAG]"),
+      "</TRANSCRIPT_DATA>",
+    ].join("\n");
+
+    const primaryProvider = providerOverride ?? createLlmProvider();
+    const result = await generateStructuredWithFallback(
+      {
+        systemPrompt,
+        userPrompt,
+        temperature: 0.2,
+        maxOutputTokens: 4096,
+      },
+      schema,
+      {
+        primaryProvider,
+        fallbackProvider: fallbackOverride,
+      }
+    );
+
+    const [updated] = await db
+      .update(lessonAiGenerations)
+      .set({
+        editedJson: result.data,
+        updatedBy: userId || null,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(lessonAiGenerations.id, generationId))
+      .returning();
+
+    await recordAiAuditLog({
+      lessonId,
+      generationId,
+      generationType: genType,
+      action: "EDIT",
+      actorId: userId || null,
+      metadata: { mode: "REFINE_WITH_PROMPT" },
+    });
+
+    return toDto(updated);
+  },
+
   // Backward-compatible alias for quiz PATCH
   async patchQuizDraft(lessonId: string, generationId: string, input: unknown, userId?: string) {
     return this.patchDraft(lessonId, generationId, input, userId);
@@ -1076,5 +1183,218 @@ export const aiGenerationService = {
     }
 
     return { shortNotes, studyBoard };
+  },
+
+  async listSmartBoardLecturesForStudent(userId: string, isStaffOrMentor = false) {
+    let enrolledCourseIds: string[] = [];
+    if (!isStaffOrMentor) {
+      const enrRows = await db
+        .select({
+          itemType: enrollments.itemType,
+          itemId: enrollments.itemId,
+        })
+        .from(enrollments)
+        .where(and(eq(enrollments.userId, userId), eq(enrollments.status, "ACTIVE")));
+
+      const directCourses = enrRows
+        .filter((e) => e.itemType === "COURSE")
+        .map((e) => e.itemId)
+        .filter((id): id is string => Boolean(id));
+      const pathwayIds = enrRows
+        .filter((e) => e.itemType === "PATHWAY")
+        .map((e) => e.itemId)
+        .filter((id): id is string => Boolean(id));
+
+      let pathwayCourseIds: string[] = [];
+      if (pathwayIds.length > 0) {
+        const pcRows = await db
+          .select({ courseId: pathwayCourses.courseId })
+          .from(pathwayCourses)
+          .where(inArray(pathwayCourses.pathwayId, pathwayIds));
+        pathwayCourseIds = pcRows
+          .map((r) => r.courseId)
+          .filter((id): id is string => Boolean(id));
+      }
+
+      enrolledCourseIds = Array.from(new Set([...directCourses, ...pathwayCourseIds]));
+      if (enrolledCourseIds.length === 0) {
+        return [];
+      }
+    }
+
+    const now = new Date().toISOString();
+    const rows = await db
+      .select({
+        lessonId: lessons.id,
+        lessonTitle: lessons.title,
+        lessonStatus: lessons.status,
+        lessonActive: lessons.isActive,
+        lessonUnlockAt: lessons.unlockAt,
+        lessonLockAt: lessons.lockAt,
+        moduleId: modules.id,
+        moduleTitle: modules.title,
+        modulePosition: courseModules.position,
+        lessonPosition: moduleLessons.position,
+        courseId: courses.id,
+        courseTitle: courses.title,
+        transcriptId: lessonTranscripts.id,
+        contentHash: lessonTranscripts.contentHash,
+        language: lessonTranscripts.language,
+        wordCount: lessonTranscripts.wordCount,
+      })
+      .from(lessonTranscripts)
+      .innerJoin(lessons, eq(lessonTranscripts.lessonId, lessons.id))
+      .innerJoin(moduleLessons, eq(lessons.id, moduleLessons.lessonId))
+      .innerJoin(modules, eq(moduleLessons.moduleId, modules.id))
+      .innerJoin(courseModules, eq(modules.id, courseModules.moduleId))
+      .innerJoin(courses, eq(courseModules.courseId, courses.id))
+      .where(
+        and(
+          eq(lessonTranscripts.isActive, true),
+          ...(isStaffOrMentor ? [] : [inArray(courses.id, enrolledCourseIds)])
+        )
+      )
+      .orderBy(courses.title, courseModules.position, moduleLessons.position);
+
+    const visible = rows.filter((r) => {
+      if (isStaffOrMentor) return true;
+      if (!r.lessonActive || r.lessonStatus !== "PUBLISHED") return false;
+      if (r.lessonUnlockAt && r.lessonUnlockAt > now) return false;
+      if (r.lessonLockAt && r.lessonLockAt <= now) return false;
+      return true;
+    });
+
+    if (visible.length === 0) return [];
+
+    const hashes = Array.from(new Set(visible.map((v) => v.contentHash)));
+    const cachedBoards = await db
+      .select({ contentHash: lessonAiGenerations.contentHash })
+      .from(lessonAiGenerations)
+      .where(
+        and(
+          inArray(lessonAiGenerations.contentHash, hashes),
+          eq(lessonAiGenerations.generationType, "STUDY_BOARD"),
+          inArray(lessonAiGenerations.status, ["DRAFT", "PUBLISHED"]),
+          isNull(lessonAiGenerations.deletedAt)
+        )
+      );
+    const cachedSet = new Set(cachedBoards.map((c) => c.contentHash));
+
+    return visible.map((v) => ({
+      lessonId: v.lessonId,
+      lessonTitle: v.lessonTitle,
+      courseId: v.courseId,
+      courseTitle: v.courseTitle,
+      moduleId: v.moduleId,
+      moduleTitle: v.moduleTitle,
+      language: v.language,
+      wordCount: v.wordCount,
+      hasCachedBoard: cachedSet.has(v.contentHash),
+    }));
+  },
+
+  async getOrGenerateStudentStudyBoard(
+    lessonId: string,
+    languageOverride?: AiLanguage,
+    providerOverride?: LlmProvider,
+    fallbackOverride?: LlmProvider | null
+  ): Promise<{ lessonId: string; lessonTitle: string; studyBoard: StudyBoardOutput; cached: boolean }> {
+    const [lesson] = await db
+      .select({ id: lessons.id, title: lessons.title })
+      .from(lessons)
+      .where(eq(lessons.id, lessonId))
+      .limit(1);
+
+    if (!lesson) {
+      throw new NotFoundError("Lesson not found");
+    }
+
+    const [transcript] = await db
+      .select()
+      .from(lessonTranscripts)
+      .where(
+        and(eq(lessonTranscripts.lessonId, lessonId), eq(lessonTranscripts.isActive, true))
+      )
+      .limit(1);
+
+    if (!transcript) {
+      throw new NotFoundError("No transcript cache is available for this lecture yet.");
+    }
+
+    const language = (languageOverride || transcript.language || "en") as AiLanguage;
+    const paramsHash = computeParamsHash({ language });
+    const primaryProvider = providerOverride ?? createLlmProvider();
+    const promptBundle = buildStudyBoardPrompt({
+      lessonTitle: lesson.title,
+      normalizedTranscript: transcript.normalizedText,
+      language,
+    });
+
+    const [cachedRow] = await db
+      .select()
+      .from(lessonAiGenerations)
+      .where(
+        and(
+          eq(lessonAiGenerations.contentHash, transcript.contentHash),
+          eq(lessonAiGenerations.generationType, "STUDY_BOARD"),
+          eq(lessonAiGenerations.promptVersion, promptBundle.promptVersion),
+          eq(lessonAiGenerations.model, primaryProvider.model),
+          eq(lessonAiGenerations.paramsHash, paramsHash),
+          inArray(lessonAiGenerations.status, ["DRAFT", "PUBLISHED"]),
+          isNull(lessonAiGenerations.deletedAt)
+        )
+      )
+      .orderBy(desc(lessonAiGenerations.createdAt))
+      .limit(1);
+
+    if (cachedRow && (cachedRow.editedJson || cachedRow.outputJson)) {
+      return {
+        lessonId: lesson.id,
+        lessonTitle: lesson.title,
+        studyBoard: (cachedRow.editedJson || cachedRow.outputJson) as StudyBoardOutput,
+        cached: true,
+      };
+    }
+
+    const result = await generateStructuredWithFallback(
+      {
+        systemPrompt: promptBundle.systemPrompt,
+        userPrompt: promptBundle.userPrompt,
+        temperature: 0.2,
+        maxOutputTokens: 4096,
+      },
+      getOutputSchemaForType("STUDY_BOARD"),
+      {
+        primaryProvider,
+        fallbackProvider: fallbackOverride,
+      }
+    );
+
+    const now = new Date().toISOString();
+    await db.insert(lessonAiGenerations).values({
+      id: `aigen_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      lessonId: lesson.id,
+      transcriptId: transcript.id,
+      contentHash: transcript.contentHash,
+      generationType: "STUDY_BOARD",
+      status: "PUBLISHED",
+      provider: result.provider,
+      model: result.model,
+      promptVersion: promptBundle.promptVersion,
+      params: { language },
+      paramsHash,
+      outputJson: result.data,
+      tokenUsage: { ...result.tokenUsage, durationMs: result.durationMs },
+      publishedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return {
+      lessonId: lesson.id,
+      lessonTitle: lesson.title,
+      studyBoard: result.data as StudyBoardOutput,
+      cached: false,
+    };
   },
 };

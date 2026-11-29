@@ -188,6 +188,19 @@ adminLessonAiRouter.patch(
 );
 
 adminLessonAiRouter.post(
+  "/generations/:genId/refine",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const generation = await aiGenerationService.refineDraftWithPrompt(
+      req.params.id,
+      req.params.genId,
+      req.body?.instruction,
+      req.user?.id
+    );
+    res.json({ generation });
+  })
+);
+
+adminLessonAiRouter.post(
   "/generations/:genId/publish",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const result = await aiGenerationService.publishGeneration(

@@ -149,6 +149,56 @@ lmsRouter.get(
   })
 );
 
+lmsRouter.get(
+  "/smartboard/lectures",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = [
+      req.user?.role,
+      ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
+      ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
+    ]
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    const lectures = await aiGenerationService.listSmartBoardLecturesForStudent(userId, isStaffOrMentor);
+    res.json({ lectures });
+  })
+);
+
+lmsRouter.get(
+  "/smartboard/lessons/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = [
+      req.user?.role,
+      ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
+      ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
+    ]
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+    const rawLang = typeof req.query.language === "string" ? req.query.language.toLowerCase() : undefined;
+    const lang = rawLang === "en" || rawLang === "hi" || rawLang === "hinglish" ? rawLang : undefined;
+    const data = await aiGenerationService.getOrGenerateStudentStudyBoard(req.params.id, lang);
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.json(data);
+  })
+);
+
 // Progress & Submissions
 lmsRouter.post("/progress", validateBody({ required: ["lessonId"] }), lmsController.markProgress);
 lmsRouter.get("/progress", lmsController.getProgress);
