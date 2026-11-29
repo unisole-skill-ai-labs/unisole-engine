@@ -1475,8 +1475,8 @@ export const aiGenerationService = {
           systemPrompt: promptBundle.systemPrompt,
           userPrompt: promptBundle.userPrompt,
           temperature: 0.2,
-          maxOutputTokens: 6144,
-          timeoutMs: 60000,
+          maxOutputTokens: 4096,
+          timeoutMs: 22000,
         },
         getOutputSchemaForType("STUDY_BOARD"),
         {
@@ -1509,6 +1509,51 @@ export const aiGenerationService = {
           cached: true,
         };
       }
+
+      if (processedChunks.length > 0) {
+        const synthesizedBoard: StudyBoardOutput = {
+          hook: processedChunks[0].summary,
+          prerequisites: processedChunks[0].keyTerms.slice(0, 4),
+          big_idea: processedChunks[0].detailedExplanation.slice(0, 500),
+          sections: processedChunks.slice(0, 14).map((ch) => ({
+            heading: ch.title,
+            bullets: ch.keyPoints.slice(0, 4),
+            visual:
+              ch.diagramNodes.length >= 2
+                ? {
+                    type: "flow" as const,
+                    nodes: ch.diagramNodes.slice(0, 6),
+                    edges: ch.diagramNodes.slice(0, 5).map((n, idx) => ({
+                      from: n,
+                      to: ch.diagramNodes[idx + 1] || n,
+                    })).slice(0, -1),
+                  }
+                : null,
+          })),
+          analogy: processedChunks[0].contextCarryover || processedChunks[0].summary,
+          worked_example: {
+            problem: processedChunks.find((c) => c.workedExample)?.workedExample || lesson.title,
+            steps: processedChunks[0].smartboardSteps.map((s) => s.detail).slice(0, 4),
+            answer: processedChunks[0].summary,
+          },
+          misconceptions: [
+            {
+              myth: "Skipping foundational concepts in the lecture",
+              truth: processedChunks[0].keyPoints[0] || processedChunks[0].summary,
+            },
+          ],
+          remember: processedChunks.slice(0, 4).map((c) => `${c.title}: ${c.keyPoints[0] || c.summary}`),
+        };
+        return {
+          lessonId: lesson.id,
+          lessonTitle: lesson.title,
+          studyBoard: synthesizedBoard,
+          shortNotes,
+          processedChunks,
+          cached: false,
+        };
+      }
+
       throw new HttpError(
         502,
         sanitizeErrorMessage(genErr) || "SmartBoard generation failed. Please retry shortly.",
