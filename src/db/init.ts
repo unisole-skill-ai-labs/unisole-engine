@@ -1261,6 +1261,51 @@ export async function initializeDatabase() {
         ON "public"."lesson_ai_audit_logs" ("generation_id");
     `);
 
+    // 18a. Live Class Attendance Sessions & Records
+    await execSqlSafe("live_attendance_tables", `
+      CREATE TABLE IF NOT EXISTS "public"."live_attendance_sessions" (
+        "id" varchar(50) PRIMARY KEY,
+        "pathway_id" varchar(50) NOT NULL,
+        "title" varchar(255) NOT NULL,
+        "meeting_code" varchar(120),
+        "session_date" timestamp with time zone NOT NULL,
+        "duration_seconds" integer DEFAULT 0 NOT NULL,
+        "source_file_name" varchar(255),
+        "source_format" varchar(20) DEFAULT 'CSV' NOT NULL,
+        "total_participants_raw" integer DEFAULT 0 NOT NULL,
+        "matched_count" integer DEFAULT 0 NOT NULL,
+        "unmatched_count" integer DEFAULT 0 NOT NULL,
+        "uploaded_by" varchar(50),
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_sessions_pathway"
+        ON "public"."live_attendance_sessions" ("pathway_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_sessions_date"
+        ON "public"."live_attendance_sessions" ("session_date" DESC);
+
+      CREATE TABLE IF NOT EXISTS "public"."live_attendance_records" (
+        "id" varchar(50) PRIMARY KEY,
+        "session_id" varchar(50) NOT NULL REFERENCES "public"."live_attendance_sessions" ("id") ON DELETE CASCADE,
+        "pathway_id" varchar(50) NOT NULL,
+        "student_id" varchar(50) NOT NULL REFERENCES "public"."users" ("id") ON DELETE CASCADE,
+        "raw_name" varchar(255),
+        "cleaned_name" varchar(255),
+        "status" varchar(20) DEFAULT 'PRESENT' NOT NULL,
+        "first_seen_at" varchar(64),
+        "attended_duration_seconds" integer DEFAULT 0 NOT NULL,
+        "attended_percentage" integer DEFAULT 0 NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_live_attendance_session_student"
+        ON "public"."live_attendance_records" ("session_id", "student_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_records_student"
+        ON "public"."live_attendance_records" ("student_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_records_pathway"
+        ON "public"."live_attendance_records" ("pathway_id");
+    `);
+
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
       await execSqlSafe("backfill_legacy_lesson_types", LEGACY_BACKFILL_UPDATE_SQL);
       console.log("[DB-INIT] ✅ Ran opt-in legacy lesson type backfill (RUN_LEGACY_TYPE_BACKFILL=true).");

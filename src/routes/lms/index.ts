@@ -24,6 +24,7 @@ import { mentorshipController } from "../../controllers/mentorship.controller";
 import { enrollmentsController } from "../../controllers/enrollments.controller";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
+import { attendanceService } from "../../services/attendance.service";
 
 export const lmsRouter: Router = Router();
 
@@ -245,6 +246,16 @@ lmsRouter.post("/submissions/:id/grade", canReviewSubmissions, validateBody({ re
 
 // Enrollments
 lmsRouter.get("/enrollments", enrollmentsController.list);
+
+// Live Class Attendance
+lmsRouter.get(
+  "/attendance",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathway = typeof req.query.pathway === "string" ? req.query.pathway : undefined;
+    const data = await attendanceService.getStudentAttendance(req.user!.id, pathway);
+    res.json(data);
+  })
+);
 
 // Calendar & Scheduling
 lmsRouter.get("/calendar/events", lmsController.getCalendarEvents);
