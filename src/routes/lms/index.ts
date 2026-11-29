@@ -194,7 +194,7 @@ lmsRouter.get(
     const rawLang = typeof req.query.language === "string" ? req.query.language.toLowerCase() : undefined;
     const lang = rawLang === "en" || rawLang === "hi" || rawLang === "hinglish" ? rawLang : undefined;
     const data = await aiGenerationService.getOrGenerateStudentStudyBoard(req.params.id, lang);
-    res.setHeader("Cache-Control", "private, max-age=60");
+    res.setHeader("Cache-Control", "private, no-cache");
     res.json(data);
   })
 );
