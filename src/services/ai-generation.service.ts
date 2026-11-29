@@ -628,9 +628,8 @@ export const aiGenerationService = {
     const createdLesson = await lessonsService.create({
       title: quizTitle,
       slug: quizSlug,
-      contentType: "PRACTICE_MCQ",
       status: "PUBLISHED",
-      content: lessonContentPayload,
+      content: JSON.stringify(lessonContentPayload),
     });
 
     if (moduleAttachment) {
