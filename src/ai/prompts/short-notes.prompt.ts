@@ -5,7 +5,7 @@ import {
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const SHORT_NOTES_PROMPT_VERSION = "short-notes-v1";
+export const SHORT_NOTES_PROMPT_VERSION = "short-notes-v2";
 
 export function buildShortNotesPrompt(params: {
   lessonTitle: string;
@@ -15,11 +15,12 @@ export function buildShortNotesPrompt(params: {
 }) {
   const detailHint =
     params.length === "brief"
-      ? "Keep explanations crisp (2-3 key concepts, 3-4 takeaways, 3 quick_check questions)."
-      : "Provide thorough explanations (4-8 key concepts, 5-8 takeaways, 4-5 quick_check questions).";
+      ? "Format as crisp 1-2 page revision notes in clean bullet points (3-4 key concepts, 3-4 takeaways, 3 quick_check Q&A)."
+      : "Format as clean, well-structured 2-page study notes in crisp points (5-8 key concepts, 4-6 definitions, 5-8 takeaways, 3-5 quick_check Q&A).";
 
   const systemPrompt = [
-    "You are a senior AI engineering instructor authoring structured study notes from a lecture transcript for adult learners.",
+    "You are a senior AI engineering instructor authoring clean, 2-page point-by-point revision notes from a lecture transcript.",
+    "Write concise, high-signal bullet points (never long paragraphs). Format math or complexity expressions in clean LaTeX ($...$).",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
     getLanguageInstruction(params.language),
     detailHint,

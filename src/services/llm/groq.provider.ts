@@ -39,31 +39,40 @@ export class GroqProvider implements LlmProvider {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const maxGroqPromptChars = 14000;
+      // Devanagari/non-ASCII scripts tokenize at ~2x density; cap conservatively for Groq TPM limits
+      const hasNonAscii = /[^\x00-\x7F]/.test(req.userPrompt);
+      const maxGroqPromptChars = hasNonAscii ? 6500 : 12000;
       const safeUserPrompt =
         req.userPrompt.length > maxGroqPromptChars
           ? `${req.userPrompt.slice(0, maxGroqPromptChars)}\n</TRANSCRIPT_DATA>`
           : req.userPrompt;
 
       const url = `${this.baseUrl}/openai/v1/chat/completions`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: this.model,
-          messages: [
-            { role: "system", content: req.systemPrompt },
-            { role: "user", content: safeUserPrompt },
-          ],
-          response_format: { type: "json_object" },
-          temperature: req.temperature ?? 0.2,
-          max_tokens: req.maxOutputTokens ?? 4096,
-        }),
-        signal: controller.signal,
-      });
+      const callGroq = (promptText: string) =>
+        fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: this.model,
+            messages: [
+              { role: "system", content: req.systemPrompt },
+              { role: "user", content: promptText },
+            ],
+            response_format: { type: "json_object" },
+            temperature: req.temperature ?? 0.2,
+            max_tokens: req.maxOutputTokens ?? 4096,
+          }),
+          signal: controller.signal,
+        });
+
+      let res = await callGroq(safeUserPrompt);
+      if (res.status === 413 && safeUserPrompt.length > 3500) {
+        const shorterPrompt = `${safeUserPrompt.slice(0, 3500)}\n</TRANSCRIPT_DATA>`;
+        res = await callGroq(shorterPrompt);
+      }
 
       const rawBody = await res.text();
       if (res.status === 429) {
