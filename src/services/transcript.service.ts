@@ -10,6 +10,10 @@ import {
   parseTranscriptText,
   TranscriptSourceFormat,
 } from "../utils/transcript-parser";
+import {
+  ProcessedTranscriptPayload,
+  transcriptPipelineService,
+} from "./transcript-pipeline.service";
 
 export function isAiFeaturesEnabled(): boolean {
   return String(process.env.AI_FEATURES_ENABLED || "").toLowerCase().trim() === "true";
@@ -35,6 +39,10 @@ export interface TranscriptSummaryDto {
   tokenEstimate: number;
   contentHash: string;
   segmentCount: number;
+  processingStatus?: string;
+  processingError?: string | null;
+  processedChunkCount?: number;
+  processedChunks?: ProcessedTranscriptPayload | null;
   preview: string;
   createdBy: string | null;
   createdAt: string;
@@ -44,6 +52,10 @@ export interface TranscriptSummaryDto {
 function toSummaryDto(row: any, deduplicated = false): TranscriptSummaryDto {
   const segs = Array.isArray(row.segments) ? row.segments : [];
   const norm = String(row.normalizedText || "");
+  const processedPayload =
+    row.processedChunks && typeof row.processedChunks === "object"
+      ? (row.processedChunks as ProcessedTranscriptPayload)
+      : null;
   return {
     id: row.id,
     lessonId: row.lessonId,
@@ -55,6 +67,12 @@ function toSummaryDto(row: any, deduplicated = false): TranscriptSummaryDto {
     tokenEstimate: row.tokenEstimate,
     contentHash: row.contentHash,
     segmentCount: segs.length,
+    processingStatus: row.processingStatus || "PENDING",
+    processingError: row.processingError || null,
+    processedChunkCount: Array.isArray(processedPayload?.chunks)
+      ? processedPayload.chunks.length
+      : 0,
+    processedChunks: processedPayload,
     preview: norm.slice(0, 500),
     createdBy: row.createdBy || null,
     createdAt: row.createdAt,
@@ -131,7 +149,7 @@ export const transcriptService = {
       language: params.language,
     });
 
-    return db.transaction(async (tx) => {
+    const summary = await db.transaction(async (tx) => {
       // Lock the lesson row to serialize concurrent transcript uploads for the same lesson
       const lessonLock = await tx.execute(
         sql`SELECT id FROM lessons WHERE id = ${params.lessonId} FOR UPDATE`
@@ -179,12 +197,19 @@ export const transcriptService = {
           contentHash: parsed.contentHash,
           tokenEstimate: parsed.tokenEstimate,
           wordCount: parsed.wordCount,
+          processingStatus: "PENDING",
           createdBy: params.userId || null,
         })
         .returning();
 
       return toSummaryDto(inserted, false);
     });
+
+    if (!summary.deduplicated || summary.processingStatus === "PENDING" || summary.processingStatus === "FAILED") {
+      transcriptPipelineService.triggerBackgroundProcessing(summary.id);
+    }
+
+    return summary;
   },
 
   async getActiveSummary(lessonId: string): Promise<TranscriptSummaryDto | null> {

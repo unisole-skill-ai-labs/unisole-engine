@@ -1194,10 +1194,18 @@ export async function initializeDatabase() {
         "content_hash" varchar(64) NOT NULL,
         "token_estimate" integer NOT NULL,
         "word_count" integer DEFAULT 0 NOT NULL,
+        "processed_chunks" jsonb,
+        "processing_status" varchar(24) DEFAULT 'PENDING' NOT NULL,
+        "processing_error" text,
+        "processed_at" timestamptz,
         "created_by" varchar(64),
         "created_at" timestamptz DEFAULT now() NOT NULL,
         CONSTRAINT "uq_lesson_transcripts_lesson_version" UNIQUE ("lesson_id", "version")
       );
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processed_chunks" jsonb;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processing_status" varchar(24) DEFAULT 'PENDING' NOT NULL;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processing_error" text;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processed_at" timestamptz;
       CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_lesson"
         ON "public"."lesson_transcripts" ("lesson_id");
       CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_hash"
