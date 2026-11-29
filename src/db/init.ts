@@ -1304,6 +1304,22 @@ export async function initializeDatabase() {
         ON "public"."live_attendance_records" ("student_id");
       CREATE INDEX IF NOT EXISTS "idx_live_attendance_records_pathway"
         ON "public"."live_attendance_records" ("pathway_id");
+
+      CREATE TABLE IF NOT EXISTS "public"."smartboard_notes" (
+        "id" varchar(64) PRIMARY KEY,
+        "student_id" varchar(50) NOT NULL REFERENCES "public"."users" ("id") ON DELETE CASCADE,
+        "topic_id" varchar(120),
+        "title" varchar(255) NOT NULL,
+        "subject" varchar(120),
+        "diagram_spec" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "steps" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "tip" text,
+        "summary" text,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_smartboard_notes_student"
+        ON "public"."smartboard_notes" ("student_id");
     `);
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {

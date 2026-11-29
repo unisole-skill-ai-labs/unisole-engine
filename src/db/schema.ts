@@ -2339,6 +2339,38 @@ export type LiveAttendanceSession = InferSelectModel<typeof liveAttendanceSessio
 export type NewLiveAttendanceSession = InferInsertModel<typeof liveAttendanceSessions>;
 export type LiveAttendanceRecord = InferSelectModel<typeof liveAttendanceRecords>;
 export type NewLiveAttendanceRecord = InferInsertModel<typeof liveAttendanceRecords>;
+
+export const smartboardNotes = pgTable(
+  "smartboard_notes",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    topicId: varchar("topic_id", { length: 120 }),
+    title: varchar({ length: 255 }).notNull(),
+    subject: varchar({ length: 120 }),
+    diagramSpec: jsonb("diagram_spec").default(sql`'{}'::jsonb`).notNull(),
+    steps: jsonb("steps").default(sql`'[]'::jsonb`).notNull(),
+    tip: text(),
+    summary: text(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_smartboard_notes_student").using("btree", table.studentId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_smartboard_notes_student",
+    }).onDelete("cascade"),
+  ]
+);
+
+export type SmartboardNote = InferSelectModel<typeof smartboardNotes>;
+export type NewSmartboardNote = InferInsertModel<typeof smartboardNotes>;
 export type Note = InferSelectModel<typeof notes>;
 export type ProgramManager = InferSelectModel<typeof programManagers>;
 export type Mentor = InferSelectModel<typeof mentors>;

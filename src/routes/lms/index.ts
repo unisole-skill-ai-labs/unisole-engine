@@ -7,6 +7,7 @@ import { lessonResourcesService } from "../../services/lesson-resources.service"
 import { isAiFeaturesEnabled } from "../../services/transcript.service";
 import { lmsService } from "../../services/lms.service";
 import { aiGenerationService } from "../../services/ai-generation.service";
+import { smartboardService } from "../../services/smartboard.service";
 import {
   assignmentSubmissionsService,
   MAX_SUBMISSION_FILES,
@@ -196,6 +197,49 @@ lmsRouter.get(
     const data = await aiGenerationService.getOrGenerateStudentStudyBoard(req.params.id, lang);
     res.setHeader("Cache-Control", "private, no-cache");
     res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/smartboard/plan",
+  validateBody({ required: ["questionText"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const plan = await smartboardService.generatePlan({
+      questionId: req.body.questionId,
+      questionText: req.body.questionText,
+      subject: req.body.subject,
+      grade: req.body.grade,
+    });
+    res.json(plan);
+  })
+);
+
+lmsRouter.get(
+  "/smartboard/notes",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const notes = await smartboardService.listNotes(req.user!.id);
+    res.json({ notes });
+  })
+);
+
+lmsRouter.post(
+  "/smartboard/notes",
+  validateBody({ required: ["title"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const note = await smartboardService.saveNote(req.user!.id, req.body);
+    res.status(201).json({ note });
+  })
+);
+
+lmsRouter.delete(
+  "/smartboard/notes/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const deleted = await smartboardService.deleteNote(req.user!.id, req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: "Smartboard note not found" });
+      return;
+    }
+    res.json({ deleted: true });
   })
 );
 
