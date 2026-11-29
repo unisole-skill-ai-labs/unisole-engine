@@ -34,7 +34,7 @@ export class GeminiProvider implements LlmProvider {
     }
 
     const t0 = Date.now();
-    const timeoutMs = req.timeoutMs ?? 30000;
+    const timeoutMs = req.timeoutMs ?? 60000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -54,7 +54,7 @@ export class GeminiProvider implements LlmProvider {
           responseMimeType: "application/json",
           temperature: req.temperature ?? 0.2,
           maxOutputTokens: req.maxOutputTokens ?? 4096,
-          thinkingConfig: { thinkingBudget: 0 },
+          ...(this.model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         },
       };
 
