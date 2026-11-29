@@ -78,6 +78,23 @@ const ssoExchangeLimiter = createRateLimiter({
   message: "Too many code verification attempts, please try again later",
 });
 
+// 7. Student Password Login Limiters:
+// Per-IP cap of 200 attempts / 15 min tolerates shared college Wi-Fi NATs while blocking volumetric DoS.
+// Per-phone limiter counts FAILED attempts only (10 failures / 15 min) so successful logins never penalize retries.
+const passwordLoginIpLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 200,
+  message: "Too many attempts from this network. Please try again in 15 minutes.",
+});
+
+const passwordLoginPhoneLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: getPhoneOrIpKey("pwd_login"),
+  message: "Too many attempts. Try again in 15 minutes.",
+});
+
 // Mobile Direct Authentication & User Lookup
 authRouter.post(
   "/check-user",
@@ -136,6 +153,23 @@ authRouter.post(
   ssoExchangeLimiter,
   validateBody({ required: ["code"] }),
   authController.exchangeSsoCode
+);
+
+authRouter.get("/methods", authController.methods);
+
+authRouter.post(
+  "/password-login",
+  passwordLoginIpLimiter,
+  passwordLoginPhoneLimiter,
+  validateBody({ required: ["phone", "password"] }),
+  authController.passwordLogin
+);
+
+authRouter.post(
+  "/change-password",
+  authMiddleware,
+  validateBody({ required: ["newPassword"] }),
+  authController.changePassword
 );
 
 // Simulated External Delivery Gateway (Plug & Play test route)

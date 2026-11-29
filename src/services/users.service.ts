@@ -20,6 +20,7 @@ export const usersService = {
     mentorId?: string;
     assigned?: "ASSIGNED" | "UNASSIGNED";
     status?: "ON_TRACK" | "AT_RISK" | "INACTIVE";
+    passwordFilter?: "HAS_PASSWORD" | "MUST_CHANGE" | "EXPIRED";
     limit?: number;
     offset?: number;
   }): Promise<any> {

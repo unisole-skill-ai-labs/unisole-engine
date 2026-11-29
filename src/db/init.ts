@@ -1320,6 +1320,25 @@ export async function initializeDatabase() {
       );
       CREATE INDEX IF NOT EXISTS "idx_smartboard_notes_student"
         ON "public"."smartboard_notes" ("student_id");
+
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "must_change_password" boolean DEFAULT false NOT NULL;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "password_updated_at" timestamp with time zone;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "failed_login_count" integer DEFAULT 0 NOT NULL;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "locked_until" timestamp with time zone;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "password_expires_at" timestamp with time zone;
+
+      CREATE TABLE IF NOT EXISTS "public"."auth_audit_logs" (
+        "id" varchar(64) PRIMARY KEY,
+        "actor_user_id" varchar(50),
+        "target_user_id" varchar(50),
+        "action" varchar(64) NOT NULL,
+        "ip" varchar(64),
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_auth_audit_target"
+        ON "public"."auth_audit_logs" ("target_user_id");
+      CREATE INDEX IF NOT EXISTS "idx_auth_audit_created"
+        ON "public"."auth_audit_logs" ("created_at");
     `);
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
