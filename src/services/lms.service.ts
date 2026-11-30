@@ -145,47 +145,73 @@ export function isVisibleToStudent(entity: { isActive?: boolean; deletedAt?: str
 
 export const lmsService = {
   /**
+   * Shared single source of truth for a student's ACTIVE enrollments.
+   * Used by Courses list, Dashboard summary, and pathway/lesson access checks.
+   */
+  async getActiveUserEnrollments(userId: string) {
+    return db
+      .select({
+        enrollmentId: enrollments.id,
+        itemType: enrollments.itemType,
+        itemId: enrollments.itemId,
+        pathwayId: enrollments.pathwayId,
+        enrolledAt: enrollments.enrolledAt,
+        expiresAt: enrollments.expiresAt,
+        status: enrollments.status,
+        pathway: pathways,
+        course: courses,
+      })
+      .from(enrollments)
+      .leftJoin(
+        pathways,
+        or(
+          sql`${enrollments.pathwayId}::text = ${pathways.id}::text`,
+          sql`${enrollments.itemId}::text = ${pathways.id}::text`,
+          sql`${enrollments.pathwayId}::text = ${pathways.slug}::text`,
+          sql`${enrollments.itemId}::text = ${pathways.slug}::text`
+        )
+      )
+      .leftJoin(
+        courses,
+        or(
+          sql`${enrollments.itemId}::text = ${courses.id}::text`,
+          sql`${enrollments.pathwayId}::text = ${courses.id}::text`,
+          sql`${enrollments.itemId}::text = ${courses.slug}::text`
+        )
+      )
+      .where(
+        and(
+          sql`${enrollments.userId}::text = ${userId}::text`,
+          eq(enrollments.status, "ACTIVE")
+        )
+      );
+  },
+
+  async hasActiveAccessToKeys(userId: string, candidateKeys: string[]) {
+    const keySet = new Set(candidateKeys.filter(Boolean).map(String));
+    if (keySet.has("cs-agentic") || keySet.has("course1")) {
+      keySet.add("cs-agentic");
+      keySet.add("course1");
+    }
+    const active = await this.getActiveUserEnrollments(userId);
+    return active.some(
+      (e) =>
+        (e.pathwayId && keySet.has(String(e.pathwayId))) ||
+        (e.itemId && keySet.has(String(e.itemId))) ||
+        (e.pathway?.id && keySet.has(String(e.pathway.id))) ||
+        (e.pathway?.slug && keySet.has(String(e.pathway.slug))) ||
+        (e.course?.id && keySet.has(String(e.course.id))) ||
+        (e.course?.slug && keySet.has(String(e.course.slug)))
+    );
+  },
+
+  /**
    * Get all pathways that the student has an ACTIVE enrollment in.
    */
   async getAccessiblePathways(userId: string) {
     let activeEnrollments: any[] = [];
     try {
-      activeEnrollments = await db
-        .select({
-          enrollmentId: enrollments.id,
-          itemType: enrollments.itemType,
-          itemId: enrollments.itemId,
-          pathwayId: enrollments.pathwayId,
-          enrolledAt: enrollments.enrolledAt,
-          expiresAt: enrollments.expiresAt,
-          status: enrollments.status,
-          pathway: pathways,
-          course: courses,
-        })
-        .from(enrollments)
-        .leftJoin(
-          pathways,
-          or(
-            sql`${enrollments.pathwayId}::text = ${pathways.id}::text`,
-            sql`${enrollments.itemId}::text = ${pathways.id}::text`,
-            sql`${enrollments.pathwayId}::text = ${pathways.slug}::text`,
-            sql`${enrollments.itemId}::text = ${pathways.slug}::text`
-          )
-        )
-        .leftJoin(
-          courses,
-          or(
-            sql`${enrollments.itemId}::text = ${courses.id}::text`,
-            sql`${enrollments.pathwayId}::text = ${courses.id}::text`,
-            sql`${enrollments.itemId}::text = ${courses.slug}::text`
-          )
-        )
-        .where(
-          and(
-            sql`${enrollments.userId}::text = ${userId}::text`,
-            eq(enrollments.status, "ACTIVE")
-          )
-        );
+      activeEnrollments = await this.getActiveUserEnrollments(userId);
     } catch (dbErr) {
       console.warn("[LMSService] DB offline or query issue in getAccessiblePathways, using fallback enrollments:", dbErr);
     }
@@ -402,33 +428,19 @@ export const lmsService = {
     }
 
     if (!isAdmin) {
-      let activeEnrollment: any[] = [];
+      let hasAccess = false;
       try {
-        activeEnrollment = await db
-          .select()
-          .from(enrollments)
-          .where(
-            and(
-              sql`${enrollments.userId}::text = ${userId}::text`,
-              eq(enrollments.status, "ACTIVE"),
-              or(
-                sql`${enrollments.pathwayId}::text = ${canonicalPathwayId}::text`,
-                sql`${enrollments.itemId}::text = ${canonicalPathwayId}::text`,
-                sql`${enrollments.pathwayId}::text = ${pathway.id}::text`,
-                sql`${enrollments.itemId}::text = ${pathway.id}::text`,
-                sql`${enrollments.pathwayId}::text = ${pathway.slug}::text`,
-                sql`${enrollments.itemId}::text = ${pathway.slug}::text`,
-                sql`${enrollments.pathwayId}::text = 'course1'`,
-                sql`${enrollments.itemId}::text = 'course1'`
-              )
-            )
-          )
-          .limit(1);
+        hasAccess = await this.hasActiveAccessToKeys(userId, [
+          canonicalPathwayId,
+          pathway.id,
+          pathway.slug,
+        ]);
       } catch {
         // Fallback for offline mode: permit flagship courses
+        hasAccess = true;
       }
 
-      if (activeEnrollment.length === 0) {
+      if (!hasAccess) {
         throw new ForbiddenError("You're not enrolled in this course");
       }
     }
@@ -915,22 +927,8 @@ export const lmsService = {
         throw new ForbiddenError("You do not have access to this lesson. Please enroll in the relevant pathway.");
       }
 
-      const userEnrollments = await db
-        .select()
-        .from(enrollments)
-        .where(
-          and(
-            sql`${enrollments.userId}::text = ${userId}::text`,
-            eq(enrollments.status, "ACTIVE"),
-            or(
-              inArray(enrollments.pathwayId, pathwayIds),
-              inArray(enrollments.itemId, pathwayIds)
-            )
-          )
-        )
-        .limit(1);
-
-      if (userEnrollments.length === 0) {
+      const hasAccess = await this.hasActiveAccessToKeys(userId, pathwayIds);
+      if (!hasAccess) {
         throw new ForbiddenError("You do not have access to this lesson. Please enroll in the relevant pathway.");
       }
 
@@ -1502,10 +1500,7 @@ export const lmsService = {
   async getDashboardSummary(userId: string, userRoles: string[], pathwayId: string = "cs-agentic") {
     let effectivePathwayId = pathwayId;
     try {
-      const userEnrs = await db
-        .select({ pathwayId: enrollments.pathwayId, itemId: enrollments.itemId })
-        .from(enrollments)
-        .where(and(eq(enrollments.userId, userId), eq(enrollments.status, "ACTIVE")));
+      const userEnrs = await this.getActiveUserEnrollments(userId);
       const enrolledIds = userEnrs.map((e) => e.pathwayId || e.itemId).filter(Boolean);
       if (enrolledIds.length > 0 && !enrolledIds.includes(effectivePathwayId)) {
         effectivePathwayId = enrolledIds[0] as string;
