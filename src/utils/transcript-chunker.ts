@@ -80,7 +80,7 @@ export function splitTranscriptWithOverlap(
 
   const hasNonAscii = /[^\x00-\x7F]/.test(normalizedText);
   const baseChunkWords = hasNonAscii ? 550 : 850;
-  const maxChunks = opts?.maxChunks ?? 12;
+  const maxChunks = opts?.maxChunks ?? 8;
   const chunkWords = Math.max(baseChunkWords, Math.ceil(words.length / maxChunks));
   const overlapWords = Math.min(opts?.overlapWords ?? 100, Math.floor(chunkWords * 0.2));
 

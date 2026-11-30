@@ -14,13 +14,8 @@ export class GroqProvider implements LlmProvider {
   private readonly baseUrl: string;
 
   constructor(opts?: { apiKey?: string; model?: string; baseUrl?: string }) {
-    const rawModel = (opts?.model ?? process.env.GROQ_MODEL ?? "llama-3.3-70b-versatile").trim();
-    const isJunkModel = !rawModel || /[<>]|\s/.test(rawModel);
-    if (isJunkModel) {
-      console.warn("[llm] Ignoring invalid GROQ_MODEL value; disabling groq provider.");
-    }
-    this.apiKey = isJunkModel ? "" : (opts?.apiKey ?? process.env.GROQ_API_KEY ?? "").trim();
-    this.model = isJunkModel ? "disabled" : rawModel;
+    this.apiKey = (opts?.apiKey ?? process.env.GROQ_API_KEY ?? "").trim();
+    this.model = (opts?.model ?? process.env.GROQ_MODEL ?? "openai/gpt-oss-120b").trim();
     this.baseUrl = (opts?.baseUrl ?? process.env.GROQ_BASE_URL ?? "https://api.groq.com")
       .trim()
       .replace(/\/+$/, "");
@@ -74,8 +69,11 @@ export class GroqProvider implements LlmProvider {
         });
 
       let res = await callGroq(safeUserPrompt);
-      if (res.status === 404 && this.model !== "llama-3.3-70b-versatile") {
-        res = await callGroq(safeUserPrompt, "llama-3.3-70b-versatile");
+      if (res.status === 404 && this.model !== "openai/gpt-oss-120b") {
+        console.warn("[llm][groq] model 404, retrying with openai/gpt-oss-120b", {
+          configuredModel: this.model,
+        });
+        res = await callGroq(safeUserPrompt, "openai/gpt-oss-120b");
       }
       if (res.status === 413 && safeUserPrompt.length > 3500) {
         const shorterPrompt = `${safeUserPrompt.slice(0, 3500)}\n</TRANSCRIPT_DATA>`;
@@ -83,6 +81,13 @@ export class GroqProvider implements LlmProvider {
       }
 
       const rawBody = await res.text();
+      if (!res.ok) {
+        console.error("[llm][groq] request failed", {
+          model: this.model,
+          status: res.status,
+          body: rawBody.slice(0, 300),
+        });
+      }
       if (res.status === 429) {
         throw new LlmProviderError("AI provider rate limit reached. Please retry shortly.", {
           status: 429,
