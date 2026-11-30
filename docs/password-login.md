@@ -2,8 +2,8 @@
 
 ## How It Works
 - **OTP remains the default** student login method (`POST /api/auth/send-otp`, `POST /api/auth/verify-otp`).
-- When OTP delivery fails (e.g., Fast2SMS WhatsApp or SMS outage), the backend marks the OTP row `FAILED`, logs a non-secret error line, and returns **HTTP `503`** (`OTP_DELIVERY_FAILED`) so the UI never advances to the OTP entry screen and offers **"Try again"**, **"Send code by SMS instead"**, and (when enabled) **"Login with Password"**.
-- When `PASSWORD_LOGIN_ENABLED=true`, `GET /api/auth/methods` exposes `{ otpEnabled: true, passwordLoginEnabled: true }`, which reveals the **"Password"** tab on both `unisole-lms` and `unisole-seo` login cards.
+- When OTP delivery fails (e.g., Fast2SMS WhatsApp or SMS outage), the backend marks the OTP row `FAILED`, logs a non-secret error line, and returns **HTTP `503`** (`OTP_DELIVERY_FAILED`) so the UI never advances to the OTP entry screen and offers **"Try again"**, **"Send code by SMS instead"**, and (on `unisole-lms` when enabled) **"Login with Password"** (while `unisole-seo` shows a link to log in on the Learning portal).
+- When `PASSWORD_LOGIN_ENABLED=true`, `GET /api/auth/methods` exposes `{ otpEnabled: true, passwordLoginEnabled: true, passwordNoForcedChange: true }`, which reveals the **"Password"** tab on `unisole-lms` (the `unisole-seo` website stays OTP-only).
 - Students cannot self-register with a password during an outage. Only `SUPER_ADMIN` and `ADMIN` can issue, reset, unlock, or clear student passwords from the LMS **Students** page.
 - Generated passwords are 10 characters from an unambiguous alphabet (`crypto.randomInt`, guaranteed >=1 letter and >=1 digit), or admins can type a custom password (8–72 chars, >=1 letter and >=1 digit). Both are stored only as `bcrypt` (cost `10`) hashes.
 - By default, admin-set passwords have **no expiry** (`password_expires_at = null`) and **no forced password change** (`must_change_password = false`). Admins can optionally choose **24 hours** or **7 days** expiry (`TEMP_PASSWORD_TTL_HOURS`, default `168` hours) and optionally check **"Ask the student to change it at first login"**.

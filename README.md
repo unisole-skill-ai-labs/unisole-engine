@@ -48,6 +48,7 @@ docker compose up -d --build
 | `npm run build`           | Compile TypeScript to `dist/`                          |
 | `npm run start`           | Run compiled server (`node dist/index.js`)             |
 | `npm run typecheck`       | Type-check without emitting (`tsc --noEmit`)           |
+| `npm run check:env`       | Verify required production env vars are set            |
 | `npm run db:generate`     | Generate Drizzle migrations                            |
 | `npm run db:push`         | Push schema to database                                |
 | `npm run db:migrate`      | Apply migrations (compiled)                            |
