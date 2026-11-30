@@ -114,6 +114,16 @@ export async function generateStructuredWithFallback<T>(
       fallbackProvider: fallback.name,
       status: primaryErr instanceof LlmProviderError ? primaryErr.status : 500,
     });
-    return await runWithSchemaRepair(fallback, req, schema);
+    try {
+      return await runWithSchemaRepair(fallback, req, schema);
+    } catch (fallbackErr) {
+      const pMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      const fMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+      const status = fallbackErr instanceof LlmProviderError ? fallbackErr.status : 502;
+      throw new LlmProviderError(
+        `${primary.name} failed (${pMsg}); fallback ${fallback.name} failed (${fMsg})`,
+        { status, retryable: false, provider: fallback.name }
+      );
+    }
   }
 }
