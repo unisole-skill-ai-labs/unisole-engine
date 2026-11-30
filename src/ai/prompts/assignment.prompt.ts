@@ -1,11 +1,12 @@
 import { AiLanguage } from "../schemas";
 import {
   getLanguageInstruction,
+  PEDAGOGICAL_QUALITY_RULE,
   sanitizeTranscriptForPrompt,
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const ASSIGNMENT_PROMPT_VERSION = "assignment-v4";
+export const ASSIGNMENT_PROMPT_VERSION = "assignment-v5";
 
 export function buildAssignmentPrompt(params: {
   lessonTitle: string;
@@ -14,8 +15,9 @@ export function buildAssignmentPrompt(params: {
   language: AiLanguage;
 }) {
   const systemPrompt = [
-    "You are a principal AI & CS curriculum architect designing a clean, logic-building assignment grounded strictly in the lecture transcript.",
-    "First, carefully analyze the core concepts, mechanisms, examples, and reasoning patterns taught in the transcript.",
+    "You are a principal AI & CS curriculum architect designing a clean, logic-building assignment from the technical concepts in the transcript.",
+    "First, carefully analyze the core concepts, mechanisms, code examples, and reasoning patterns taught.",
+    PEDAGOGICAL_QUALITY_RULE,
     "Do NOT write generic busywork or long walls of text. Every question must be SHORT, CRISP, and sharpen the student's logical thinking or debugging skill.",
     "QUESTION BREVITY & CLARITY RULES (CRITICAL):",
     "- Keep EVERY question short and direct: 1 to 3 crisp sentences maximum (under 45 words of prose; if a code snippet is needed for tracing/debugging, keep it to 3-6 short lines in a fenced code block).",
