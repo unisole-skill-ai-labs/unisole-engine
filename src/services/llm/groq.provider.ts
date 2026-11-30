@@ -14,8 +14,13 @@ export class GroqProvider implements LlmProvider {
   private readonly baseUrl: string;
 
   constructor(opts?: { apiKey?: string; model?: string; baseUrl?: string }) {
-    this.apiKey = (opts?.apiKey ?? process.env.GROQ_API_KEY ?? "").trim();
-    this.model = (opts?.model ?? process.env.GROQ_MODEL ?? "llama-3.3-70b-versatile").trim();
+    const rawModel = (opts?.model ?? process.env.GROQ_MODEL ?? "llama-3.3-70b-versatile").trim();
+    const isJunkModel = !rawModel || /[<>]|\s/.test(rawModel);
+    if (isJunkModel) {
+      console.warn("[llm] Ignoring invalid GROQ_MODEL value; disabling groq provider.");
+    }
+    this.apiKey = isJunkModel ? "" : (opts?.apiKey ?? process.env.GROQ_API_KEY ?? "").trim();
+    this.model = isJunkModel ? "disabled" : rawModel;
     this.baseUrl = (opts?.baseUrl ?? process.env.GROQ_BASE_URL ?? "https://api.groq.com")
       .trim()
       .replace(/\/+$/, "");

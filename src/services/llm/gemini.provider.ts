@@ -14,8 +14,13 @@ export class GeminiProvider implements LlmProvider {
   private readonly baseUrl: string;
 
   constructor(opts?: { apiKey?: string; model?: string; baseUrl?: string }) {
-    this.apiKey = (opts?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-    this.model = (opts?.model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash").trim();
+    const rawModel = (opts?.model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash").trim();
+    const isJunkModel = !rawModel || /[<>]|\s/.test(rawModel);
+    if (isJunkModel) {
+      console.warn("[llm] Ignoring invalid GEMINI_MODEL value; disabling gemini provider.");
+    }
+    this.apiKey = isJunkModel ? "" : (opts?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
+    this.model = isJunkModel ? "disabled" : rawModel;
     this.baseUrl = (opts?.baseUrl ?? process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com")
       .trim()
       .replace(/\/+$/, "");
