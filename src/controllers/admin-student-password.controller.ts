@@ -8,9 +8,10 @@ import { getClientIp } from "../middleware/rate-limiter";
 import { NotFoundError, ValidationError } from "../errors";
 import {
   generateTemporaryPassword,
-  getTempPasswordTtlHours,
   hashPassword,
   logAuthAudit,
+  resolvePasswordExpiry,
+  validatePasswordPolicy,
 } from "../services/password.service";
 
 const MAX_BULK_PASSWORD_COUNT = 100;
@@ -27,17 +28,31 @@ export const adminStudentPasswordController = {
       throw new ValidationError("Passwords can only be managed here for STUDENT accounts");
     }
 
-    const temporaryPassword = generateTemporaryPassword(10);
-    const passwordHash = await hashPassword(temporaryPassword);
-    const now = Date.now();
-    const nowIso = new Date(now).toISOString();
-    const expiresAt = new Date(now + getTempPasswordTtlHours() * 3600 * 1000).toISOString();
+    const body = req.body || {};
+    const mode: "generate" | "custom" =
+      body.mode === "custom" || (body.mode === undefined && typeof body.password === "string")
+        ? "custom"
+        : "generate";
+    if (body.mode !== undefined && body.mode !== "generate" && body.mode !== "custom") {
+      throw new ValidationError("Invalid mode. Allowed values: generate, custom.");
+    }
+
+    const mustChangePassword = Boolean(body.mustChangeOnFirstLogin);
+    const { option: expiryOption, expiresAt } = resolvePasswordExpiry(body.expiry);
+
+    const plaintext =
+      mode === "custom"
+        ? validatePasswordPolicy(body.password, { phone: target.phone })
+        : generateTemporaryPassword(10);
+
+    const passwordHash = await hashPassword(plaintext);
+    const nowIso = new Date().toISOString();
 
     await db
       .update(users)
       .set({
         password: passwordHash,
-        mustChangePassword: true,
+        mustChangePassword,
         passwordUpdatedAt: nowIso,
         passwordExpiresAt: expiresAt,
         failedLoginCount: 0,
@@ -49,20 +64,37 @@ export const adminStudentPasswordController = {
     await logAuthAudit({
       actorUserId: req.user?.id || null,
       targetUserId: target.id,
-      action: "ADMIN_SET_TEMP_PASSWORD",
+      action: `ADMIN_SET_PWD:${mode}:mc=${mustChangePassword ? 1 : 0}:exp=${expiryOption}`,
       ip: getClientIp(req),
     });
 
+    if (mode === "custom") {
+      res.status(200).json({
+        studentId: target.id,
+        mode: "custom",
+        expiresAt,
+        mustChangePassword,
+      });
+      return;
+    }
+
     res.status(200).json({
       studentId: target.id,
-      temporaryPassword,
+      mode: "generate",
+      password: plaintext,
+      temporaryPassword: plaintext,
       expiresAt,
-      mustChangePassword: true,
+      mustChangePassword,
     });
   }),
 
   bulkSetTempPasswords: asyncHandler(async (req: CustomRequest, res: Response) => {
-    const { studentIds, activeEnrolledOnly } = req.body || {};
+    const body = req.body || {};
+    if (body.password !== undefined || body.mode === "custom") {
+      throw new ValidationError("Bulk password generation does not allow custom passwords");
+    }
+
+    const { studentIds, activeEnrolledOnly } = body;
     if (!Array.isArray(studentIds) || studentIds.length === 0) {
       throw new ValidationError("studentIds must be a non-empty array");
     }
@@ -73,6 +105,9 @@ export const adminStudentPasswordController = {
     if (uniqueIds.length > MAX_BULK_PASSWORD_COUNT) {
       throw new ValidationError(`Bulk password generation is capped at ${MAX_BULK_PASSWORD_COUNT} students per request`);
     }
+
+    const mustChangePassword = Boolean(body.mustChangeOnFirstLogin);
+    const { option: expiryOption, expiresAt } = resolvePasswordExpiry(body.expiry);
 
     let eligible = await db
       .select({
@@ -101,27 +136,26 @@ export const adminStudentPasswordController = {
       eligible = eligible.filter((s) => activeSet.has(s.id));
     }
 
-    const now = Date.now();
-    const nowIso = new Date(now).toISOString();
-    const expiresAt = new Date(now + getTempPasswordTtlHours() * 3600 * 1000).toISOString();
+    const nowIso = new Date().toISOString();
     const ip = getClientIp(req);
     const items: Array<{
       studentId: string;
       name: string | null;
       phone: string;
+      password: string;
       temporaryPassword: string;
-      expiresAt: string;
+      expiresAt: string | null;
     }> = [];
 
     for (const student of eligible) {
-      const temporaryPassword = generateTemporaryPassword(10);
-      const passwordHash = await hashPassword(temporaryPassword);
+      const generated = generateTemporaryPassword(10);
+      const passwordHash = await hashPassword(generated);
 
       await db
         .update(users)
         .set({
           password: passwordHash,
-          mustChangePassword: true,
+          mustChangePassword,
           passwordUpdatedAt: nowIso,
           passwordExpiresAt: expiresAt,
           failedLoginCount: 0,
@@ -133,7 +167,7 @@ export const adminStudentPasswordController = {
       await logAuthAudit({
         actorUserId: req.user?.id || null,
         targetUserId: student.id,
-        action: "ADMIN_BULK_SET_TEMP_PASSWORD",
+        action: `ADMIN_BULK_PWD:mc=${mustChangePassword ? 1 : 0}:exp=${expiryOption}`,
         ip,
       });
 
@@ -141,7 +175,8 @@ export const adminStudentPasswordController = {
         studentId: student.id,
         name: student.name,
         phone: student.phone,
-        temporaryPassword,
+        password: generated,
+        temporaryPassword: generated,
         expiresAt,
       });
     }
@@ -149,6 +184,7 @@ export const adminStudentPasswordController = {
     res.status(200).json({
       count: items.length,
       expiresAt,
+      mustChangePassword,
       items,
     });
   }),

@@ -7,7 +7,9 @@ import { ValidationError } from "../errors";
 const BCRYPT_COST = 10;
 const DUMMY_BCRYPT_HASH = bcrypt.hashSync("unisole-timing-parity-dummy-secret", BCRYPT_COST);
 
-const UNAMBIGUOUS_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+const UNAMBIGUOUS_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
+const UNAMBIGUOUS_DIGITS = "23456789";
+const UNAMBIGUOUS_ALPHABET = UNAMBIGUOUS_LETTERS + UNAMBIGUOUS_DIGITS;
 
 const COMMON_PASSWORDS = new Set([
   "password",
@@ -51,11 +53,44 @@ export async function hashPassword(plaintext: string): Promise<string> {
 }
 
 export function generateTemporaryPassword(length = 10): string {
-  let out = "";
-  for (let i = 0; i < length; i++) {
-    out += UNAMBIGUOUS_ALPHABET[crypto.randomInt(0, UNAMBIGUOUS_ALPHABET.length)];
+  const chars: string[] = [
+    UNAMBIGUOUS_LETTERS[crypto.randomInt(0, UNAMBIGUOUS_LETTERS.length)],
+    UNAMBIGUOUS_DIGITS[crypto.randomInt(0, UNAMBIGUOUS_DIGITS.length)],
+  ];
+  for (let i = chars.length; i < length; i++) {
+    chars.push(UNAMBIGUOUS_ALPHABET[crypto.randomInt(0, UNAMBIGUOUS_ALPHABET.length)]);
   }
-  return out;
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join("");
+}
+
+export type PasswordExpiryOption = "never" | "24h" | "7d";
+
+export function resolvePasswordExpiry(expiry?: unknown): {
+  option: PasswordExpiryOption;
+  expiresAt: string | null;
+} {
+  if (expiry === undefined || expiry === null || expiry === "" || expiry === "never") {
+    return { option: "never", expiresAt: null };
+  }
+  if (expiry === "24h") {
+    return {
+      option: "24h",
+      expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+    };
+  }
+  if (expiry === "7d") {
+    return {
+      option: "7d",
+      expiresAt: new Date(Date.now() + getTempPasswordTtlHours() * 3600 * 1000).toISOString(),
+    };
+  }
+  throw new ValidationError("Invalid expiry option. Allowed values: never, 24h, 7d.");
 }
 
 export function validatePasswordPolicy(

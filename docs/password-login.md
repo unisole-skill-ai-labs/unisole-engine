@@ -5,12 +5,14 @@
 - When OTP delivery fails (e.g., Fast2SMS WhatsApp or SMS outage), the backend marks the OTP row `FAILED`, logs a non-secret error line, and returns **HTTP `503`** (`OTP_DELIVERY_FAILED`) so the UI never advances to the OTP entry screen and offers **"Try again"**, **"Send code by SMS instead"**, and (when enabled) **"Login with Password"**.
 - When `PASSWORD_LOGIN_ENABLED=true`, `GET /api/auth/methods` exposes `{ otpEnabled: true, passwordLoginEnabled: true }`, which reveals the **"Password"** tab on both `unisole-lms` and `unisole-seo` login cards.
 - Students cannot self-register with a password during an outage. Only `SUPER_ADMIN` and `ADMIN` can issue, reset, unlock, or clear student passwords from the LMS **Students** page.
-- Temporary passwords are 10 characters from an unambiguous alphabet (`crypto.randomInt`), stored only as `bcrypt` (cost `10`) hashes, expire after `TEMP_PASSWORD_TTL_HOURS` (default `168` hours / 7 days), and force a password change on first login (`must_change_password = true`).
+- Generated passwords are 10 characters from an unambiguous alphabet (`crypto.randomInt`, guaranteed >=1 letter and >=1 digit), or admins can type a custom password (8–72 chars, >=1 letter and >=1 digit). Both are stored only as `bcrypt` (cost `10`) hashes.
+- By default, admin-set passwords have **no expiry** (`password_expires_at = null`) and **no forced password change** (`must_change_password = false`). Admins can optionally choose **24 hours** or **7 days** expiry (`TEMP_PASSWORD_TTL_HOURS`, default `168` hours) and optionally check **"Ask the student to change it at first login"**.
+- Staff accounts (`ADMIN`, `SUPER_ADMIN`, `MENTOR`, `PROGRAM_MANAGER`, etc.) cannot use `/api/auth/password-login` (returns generic `401`); staff continue using `/admin/login` or OTP.
 - Changing a password updates `password_updated_at`, which immediately invalidates older access and refresh tokens.
 
 ## Environment Variables (Names Only)
 - `PASSWORD_LOGIN_ENABLED` — Set to `"true"` to enable `/api/auth/password-login` and show the Password tab in the UI; any other value (default `"false"`) returns `503` and hides the tab.
-- `TEMP_PASSWORD_TTL_HOURS` — Lifetime in hours for admin-issued temporary passwords (default `168`).
+- `TEMP_PASSWORD_TTL_HOURS` — Duration in hours used when an admin chooses the optional `"7 days"` expiry (default `168`; unused when `"Never"` is selected).
 
 ## Kill Switch & Turning It On / Off on the Server
 1. SSH into the server and open the `.env` file used by Docker Compose.
