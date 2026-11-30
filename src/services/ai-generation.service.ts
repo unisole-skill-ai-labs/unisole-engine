@@ -597,6 +597,7 @@ export const aiGenerationService = {
           userPrompt: activePrompts.userPrompt,
           temperature: 0.2,
           maxOutputTokens: 4096,
+          timeoutMs: 90000,
         },
         schema,
         {
