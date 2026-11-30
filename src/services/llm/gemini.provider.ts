@@ -14,13 +14,8 @@ export class GeminiProvider implements LlmProvider {
   private readonly baseUrl: string;
 
   constructor(opts?: { apiKey?: string; model?: string; baseUrl?: string }) {
-    const rawModel = (opts?.model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash").trim();
-    const isJunkModel = !rawModel || /[<>]|\s/.test(rawModel);
-    if (isJunkModel) {
-      console.warn("[llm] Ignoring invalid GEMINI_MODEL value; disabling gemini provider.");
-    }
-    this.apiKey = isJunkModel ? "" : (opts?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-    this.model = isJunkModel ? "disabled" : rawModel;
+    this.apiKey = (opts?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
+    this.model = (opts?.model ?? process.env.GEMINI_MODEL ?? "gemini-3-flash-preview").trim();
     this.baseUrl = (opts?.baseUrl ?? process.env.GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com")
       .trim()
       .replace(/\/+$/, "");
@@ -40,27 +35,34 @@ export class GeminiProvider implements LlmProvider {
 
     const t0 = Date.now();
     const timeoutMs = req.timeoutMs ?? 60000;
-    const url = `${this.baseUrl}/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
-    const bodyPayload: Record<string, unknown> = {
-      systemInstruction: {
-        parts: [{ text: req.systemPrompt }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: req.userPrompt }],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: req.temperature ?? 0.2,
-        maxOutputTokens: req.maxOutputTokens ?? 4096,
-        ...(this.model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-      },
-    };
+    const candidateModels = Array.from(
+      new Set([this.model, "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-flash-latest"])
+    );
 
     let lastErr: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let activeModelIdx = 0;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const currentModel = candidateModels[Math.min(activeModelIdx, candidateModels.length - 1)];
+      const url = `${this.baseUrl}/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
+      const bodyPayload: Record<string, unknown> = {
+        systemInstruction: {
+          parts: [{ text: req.systemPrompt }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: req.userPrompt }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: req.temperature ?? 0.2,
+          maxOutputTokens: req.maxOutputTokens ?? 4096,
+          ...(currentModel.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        },
+      };
+
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -75,19 +77,38 @@ export class GeminiProvider implements LlmProvider {
         });
 
         const rawBody = await res.text();
-        if (res.status === 429) {
-          throw new LlmProviderError("AI provider rate limit reached. Please retry shortly.", {
-            status: 429,
-            retryable: true,
-            provider: this.name,
-          });
-        }
         if (!res.ok) {
-          throw new LlmProviderError(`AI provider request failed (HTTP ${res.status}).`, {
-            status: res.status >= 500 ? 502 : res.status,
-            retryable: res.status >= 500,
-            provider: this.name,
+          let apiMsg = "";
+          try {
+            apiMsg = String(JSON.parse(rawBody)?.error?.message || "");
+          } catch {
+            apiMsg = rawBody.slice(0, 300);
+          }
+          console.error("[llm][gemini] request failed", {
+            model: currentModel,
+            status: res.status,
+            attempt: attempt + 1,
+            message: apiMsg.slice(0, 300),
           });
+
+          if (res.status === 404 && activeModelIdx < candidateModels.length - 1) {
+            activeModelIdx++;
+            continue;
+          }
+          if (res.status === 429) {
+            throw new LlmProviderError(
+              `Gemini rate limit / quota exceeded (${currentModel}): ${apiMsg.slice(0, 140) || "Please retry shortly."}`,
+              { status: 429, retryable: true, provider: this.name }
+            );
+          }
+          throw new LlmProviderError(
+            `Gemini request failed (HTTP ${res.status}, ${currentModel}): ${apiMsg.slice(0, 140)}`,
+            {
+              status: res.status >= 500 ? 502 : res.status,
+              retryable: res.status >= 500,
+              provider: this.name,
+            }
+          );
         }
 
         let envelope: any;
@@ -111,7 +132,7 @@ export class GeminiProvider implements LlmProvider {
         return {
           data,
           provider: this.name,
-          model: this.model,
+          model: currentModel,
           tokenUsage: {
             promptTokens: Number(usage.promptTokenCount || 0),
             completionTokens: Number(usage.candidatesTokenCount || 0),
@@ -123,12 +144,21 @@ export class GeminiProvider implements LlmProvider {
         if (err instanceof LlmProviderError) {
           lastErr = err;
         } else if (err?.name === "AbortError") {
+          console.error("[llm][gemini] request timed out", {
+            model: currentModel,
+            timeoutMs,
+            attempt: attempt + 1,
+          });
           lastErr = new LlmProviderError("AI generation timed out. Please try again.", {
             status: 504,
             retryable: true,
             provider: this.name,
           });
         } else {
+          console.error("[llm][gemini] connection error", {
+            model: currentModel,
+            error: err?.message || String(err),
+          });
           lastErr = new LlmProviderError("AI provider connection failed.", {
             status: 502,
             retryable: true,
@@ -137,11 +167,15 @@ export class GeminiProvider implements LlmProvider {
         }
 
         if (
-          attempt === 0 &&
+          attempt < 2 &&
           lastErr instanceof LlmProviderError &&
           lastErr.retryable
         ) {
-          await new Promise((r) => setTimeout(r, 1000));
+          if (lastErr.status === 429 && activeModelIdx < candidateModels.length - 1) {
+            activeModelIdx++;
+          }
+          const backoffMs = lastErr.status === 429 ? (attempt + 1) * 3500 : 1500;
+          await new Promise((r) => setTimeout(r, backoffMs));
           continue;
         }
         throw lastErr;

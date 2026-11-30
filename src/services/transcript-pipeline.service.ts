@@ -190,6 +190,9 @@ export const transcriptPipelineService = {
         const rollingTerms = new Set<string>(commonWords);
 
         for (const rawChunk of rawChunks) {
+          if (rawChunk.index > 1) {
+            await new Promise((r) => setTimeout(r, 1200));
+          }
           const commonWordsList = Array.from(rollingTerms).slice(0, 30);
           const systemPrompt = [
             "You are a senior AI engineering educator converting a raw lecture transcript chunk-by-chunk into clean, structured English study material.",
