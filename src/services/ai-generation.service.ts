@@ -202,6 +202,19 @@ async function recordAiAuditLog(params: {
   }
 }
 
+function buildLectureArtifactName(
+  lessonTitle: string,
+  kind: "quiz" | "assignment" | "short_notes"
+): string {
+  const base =
+    String(lessonTitle || "Lecture")
+      .trim()
+      .replace(/[^\w\s-]/g, "")
+      .replace(/[\s-]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "Lecture";
+  return `${base}_${kind}`;
+}
+
 function assignmentToMarkdown(data: AssignmentOutput): string {
   const questionsBlock: string[] =
     Array.isArray(data.questions) && data.questions.length > 0
@@ -385,7 +398,27 @@ export const aiGenerationService = {
     const primaryProvider = params.providerOverride ?? createLlmProvider();
     const targetModel = primaryProvider.model;
 
-    // Cache lookup
+    // 1-time per lesson transcript & generationType lock: return existing active/draft/published row without re-calling LLM
+    const [existingForTranscript] = await db
+      .select()
+      .from(lessonAiGenerations)
+      .where(
+        and(
+          eq(lessonAiGenerations.lessonId, params.lessonId),
+          eq(lessonAiGenerations.transcriptId, transcript.id),
+          eq(lessonAiGenerations.generationType, generationType),
+          inArray(lessonAiGenerations.status, ["QUEUED", "PROCESSING", "DRAFT", "PUBLISHED"]),
+          isNull(lessonAiGenerations.deletedAt)
+        )
+      )
+      .orderBy(desc(lessonAiGenerations.createdAt))
+      .limit(1);
+
+    if (existingForTranscript) {
+      return { generation: toDto(existingForTranscript), cached: true };
+    }
+
+    // Cross-lesson contentHash cache lookup
     const [cachedRow] = await db
       .select()
       .from(lessonAiGenerations)
@@ -606,13 +639,27 @@ export const aiGenerationService = {
         }
       );
 
+      const outputPayload =
+        params.lessonTitle &&
+        (params.generationType === "ASSIGNMENT" || params.generationType === "SHORT_NOTES") &&
+        result.data &&
+        typeof result.data === "object"
+          ? {
+              ...(result.data as Record<string, unknown>),
+              title: buildLectureArtifactName(
+                params.lessonTitle,
+                params.generationType === "ASSIGNMENT" ? "assignment" : "short_notes"
+              ),
+            }
+          : result.data;
+
       await db
         .update(lessonAiGenerations)
         .set({
           status: "DRAFT",
           provider: result.provider,
           model: result.model,
-          outputJson: result.data,
+          outputJson: outputPayload,
           tokenUsage: {
             ...result.tokenUsage,
             durationMs: result.durationMs,
@@ -948,7 +995,8 @@ export const aiGenerationService = {
       .where(eq(moduleLessons.lessonId, generation.lessonId))
       .limit(1);
 
-    const quizTitle = parsed.data.title || `${lectureLesson.title} - Practice Quiz`;
+    const quizTitle =
+      parsed.data.title || buildLectureArtifactName(lectureLesson.title, "quiz");
     const uniqueSuffix = `${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
     const quizSlug = `ai-quiz-${lectureLesson.slug}-${uniqueSuffix}`.slice(0, 120);
 
@@ -1045,7 +1093,8 @@ export const aiGenerationService = {
     const targetPosition =
       parsed.data.position || (lectureModule ? lectureModule.position + 1 : undefined);
 
-    const title = parsed.data.title || data.title || `${lectureLesson.title} - Assignment`;
+    const title =
+      parsed.data.title || buildLectureArtifactName(lectureLesson.title, "assignment");
     const uniqueSuffix = `${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
     const slug = `ai-assignment-${lectureLesson.slug}-${uniqueSuffix}`.slice(0, 120);
 

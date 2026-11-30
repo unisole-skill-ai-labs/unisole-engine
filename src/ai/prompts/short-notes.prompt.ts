@@ -1,11 +1,12 @@
 import { AiLanguage } from "../schemas";
 import {
   getLanguageInstruction,
+  PEDAGOGICAL_QUALITY_RULE,
   sanitizeTranscriptForPrompt,
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const SHORT_NOTES_PROMPT_VERSION = "short-notes-v2";
+export const SHORT_NOTES_PROMPT_VERSION = "short-notes-v3";
 
 export function buildShortNotesPrompt(params: {
   lessonTitle: string;
@@ -19,9 +20,10 @@ export function buildShortNotesPrompt(params: {
       : "Format as clean, well-structured 2-page study notes in crisp points (5-8 key concepts, 4-6 definitions, 5-8 takeaways, 3-5 quick_check Q&A).";
 
   const systemPrompt = [
-    "You are a senior AI engineering instructor authoring clean, 2-page point-by-point revision notes from a lecture transcript.",
+    "You are a senior AI engineering instructor authoring clean, 2-page point-by-point technical revision notes.",
     "Write concise, high-signal bullet points (never long paragraphs). Format math or complexity expressions in clean LaTeX ($...$).",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
+    PEDAGOGICAL_QUALITY_RULE,
     getLanguageInstruction(params.language),
     detailHint,
     "Output ONLY valid JSON matching this exact schema with NO extra fields:",
