@@ -688,6 +688,7 @@ export const authService = {
     return {
       otpEnabled: true,
       passwordLoginEnabled: isPasswordLoginEnabled(),
+      passwordNoForcedChange: true,
     };
   },
 

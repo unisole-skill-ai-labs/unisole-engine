@@ -67,6 +67,7 @@ services:
       VIDEO_MAX_SIZE_MB: ${VIDEO_MAX_SIZE_MB:-500}
       VIDEO_PLAY_TTL_SECONDS: ${VIDEO_PLAY_TTL_SECONDS:-21600}
       PASSWORD_LOGIN_ENABLED: ${PASSWORD_LOGIN_ENABLED:-false}
+      # Optional duration (hours) used only when admin selects "7 days" expiry (default expiry is Never)
       TEMP_PASSWORD_TTL_HOURS: ${TEMP_PASSWORD_TTL_HOURS:-168}
       AI_FEATURES_ENABLED: ${AI_FEATURES_ENABLED:-false}
       LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
