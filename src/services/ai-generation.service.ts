@@ -227,30 +227,7 @@ function assignmentToMarkdown(data: AssignmentOutput): string {
     `**Estimated Time:** ${data.estimated_time_minutes} minutes`,
     `**Submission Format:** ${data.submission_format}`,
     ...questionsBlock,
-    "",
-    "## Learning Objectives",
-    ...data.learning_objectives.map((o) => `- ${o}`),
-    "",
-    "## Deliverables",
-    ...data.deliverables.map((d) => `- ${d}`),
-    "",
-    "## Steps",
-    ...data.steps.map((s, idx) => `${idx + 1}. ${s}`),
-    "",
-    "## Constraints",
-    ...data.constraints.map((c) => `- ${c}`),
-    "",
-    "## Grading Rubric",
-    "| Criterion | Weight | Levels |",
-    "| --- | --- | --- |",
-    ...data.rubric.map(
-      (r) =>
-        `| ${r.criterion} | ${r.weight}% | ${r.levels.map((l) => `${l.score} pts: ${l.description}`).join("; ")} |`
-    ),
   ];
-  if (data.resources_hint.length > 0) {
-    lines.push("", "## Hints", ...data.resources_hint.map((h) => `- ${h}`));
-  }
   return lines.join("\n");
 }
 
