@@ -1,21 +1,58 @@
-node_modules
-dist
+# Dependencies & builds
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# Secrets & environment
 .env
-.env.local
-.env.*.local
-.env.production
-
-# Backups & Temp Dumps
-backups/
-*.sql
-*.sql.gz
-
-# Credentials & Service Account Keys
+.env.*
+!.env.example
+*.pem
+*.key
 *service-account*.json
 *serviceAccount*.json
+*credentials*.json
+client_secret*.json
 *.key.json
 *r2*.json
 config/*.json
 config/credentials/
 firebase-key.json
 .e2e-drive-manifest.json
+
+# Database dumps & backups (do not ignore drizzle/ migrations)
+backups/
+backup/*.sql
+backups/*.sql
+dumps/*.sql
+*.sql.gz
+*.dump
+*.backup
+*.bak
+
+# Video & encoding artifacts
+output-hls/
+*-hls/
+*.m3u8
+*.mov
+*.mkv
+
+# Test & scratch output
+e2e-screenshots/
+test-results/
+playwright-report/
+.playwright/
+scratch/
+tmp/
+output.txt
+*.log
+*.pid
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
