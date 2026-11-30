@@ -48,7 +48,7 @@ export class GroqProvider implements LlmProvider {
           : req.userPrompt;
 
       const url = `${this.baseUrl}/openai/v1/chat/completions`;
-      const callGroq = (promptText: string) =>
+      const callGroq = (promptText: string, modelOverride?: string) =>
         fetch(url, {
           method: "POST",
           headers: {
@@ -56,7 +56,7 @@ export class GroqProvider implements LlmProvider {
             Authorization: `Bearer ${this.apiKey}`,
           },
           body: JSON.stringify({
-            model: this.model,
+            model: modelOverride || this.model,
             messages: [
               { role: "system", content: req.systemPrompt },
               { role: "user", content: promptText },
@@ -69,6 +69,9 @@ export class GroqProvider implements LlmProvider {
         });
 
       let res = await callGroq(safeUserPrompt);
+      if (res.status === 404 && this.model !== "llama-3.3-70b-versatile") {
+        res = await callGroq(safeUserPrompt, "llama-3.3-70b-versatile");
+      }
       if (res.status === 413 && safeUserPrompt.length > 3500) {
         const shorterPrompt = `${safeUserPrompt.slice(0, 3500)}\n</TRANSCRIPT_DATA>`;
         res = await callGroq(shorterPrompt);

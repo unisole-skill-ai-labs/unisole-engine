@@ -35,100 +35,116 @@ export class GeminiProvider implements LlmProvider {
 
     const t0 = Date.now();
     const timeoutMs = req.timeoutMs ?? 60000;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    try {
-      const url = `${this.baseUrl}/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
-      const bodyPayload: Record<string, unknown> = {
-        systemInstruction: {
-          parts: [{ text: req.systemPrompt }],
+    const url = `${this.baseUrl}/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
+    const bodyPayload: Record<string, unknown> = {
+      systemInstruction: {
+        parts: [{ text: req.systemPrompt }],
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: req.userPrompt }],
         },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: req.userPrompt }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: req.temperature ?? 0.2,
-          maxOutputTokens: req.maxOutputTokens ?? 4096,
-          ...(this.model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-        },
-      };
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        temperature: req.temperature ?? 0.2,
+        maxOutputTokens: req.maxOutputTokens ?? 4096,
+        ...(this.model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      },
+    };
 
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": this.apiKey,
-        },
-        body: JSON.stringify(bodyPayload),
-        signal: controller.signal,
-      });
-
-      const rawBody = await res.text();
-      if (res.status === 429) {
-        throw new LlmProviderError("AI provider rate limit reached. Please retry shortly.", {
-          status: 429,
-          retryable: true,
-          provider: this.name,
-        });
-      }
-      if (!res.ok) {
-        throw new LlmProviderError(`AI provider request failed (HTTP ${res.status}).`, {
-          status: res.status >= 500 ? 502 : res.status,
-          retryable: res.status >= 500,
-          provider: this.name,
-        });
-      }
-
-      let envelope: any;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        envelope = JSON.parse(rawBody);
-      } catch {
-        throw new LlmProviderError("AI provider returned an unreadable response.", {
-          status: 502,
-          retryable: true,
-          provider: this.name,
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": this.apiKey,
+          },
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
         });
-      }
 
-      const candidateText =
-        envelope?.candidates?.[0]?.content?.parts
-          ?.map((p: any) => p?.text || "")
-          .join("") || "";
+        const rawBody = await res.text();
+        if (res.status === 429) {
+          throw new LlmProviderError("AI provider rate limit reached. Please retry shortly.", {
+            status: 429,
+            retryable: true,
+            provider: this.name,
+          });
+        }
+        if (!res.ok) {
+          throw new LlmProviderError(`AI provider request failed (HTTP ${res.status}).`, {
+            status: res.status >= 500 ? 502 : res.status,
+            retryable: res.status >= 500,
+            provider: this.name,
+          });
+        }
 
-      const data = parseAndValidateWithSchema(candidateText, schema, this.name);
-      const usage = envelope?.usageMetadata || {};
-      return {
-        data,
-        provider: this.name,
-        model: this.model,
-        tokenUsage: {
-          promptTokens: Number(usage.promptTokenCount || 0),
-          completionTokens: Number(usage.candidatesTokenCount || 0),
-          totalTokens: Number(usage.totalTokenCount || 0),
-        },
-        durationMs: Date.now() - t0,
-      };
-    } catch (err: any) {
-      if (err instanceof LlmProviderError) throw err;
-      if (err?.name === "AbortError") {
-        throw new LlmProviderError("AI generation timed out. Please try again.", {
-          status: 504,
-          retryable: true,
+        let envelope: any;
+        try {
+          envelope = JSON.parse(rawBody);
+        } catch {
+          throw new LlmProviderError("AI provider returned an unreadable response.", {
+            status: 502,
+            retryable: true,
+            provider: this.name,
+          });
+        }
+
+        const candidateText =
+          envelope?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => p?.text || "")
+            .join("") || "";
+
+        const data = parseAndValidateWithSchema(candidateText, schema, this.name);
+        const usage = envelope?.usageMetadata || {};
+        return {
+          data,
           provider: this.name,
-        });
+          model: this.model,
+          tokenUsage: {
+            promptTokens: Number(usage.promptTokenCount || 0),
+            completionTokens: Number(usage.candidatesTokenCount || 0),
+            totalTokens: Number(usage.totalTokenCount || 0),
+          },
+          durationMs: Date.now() - t0,
+        };
+      } catch (err: any) {
+        if (err instanceof LlmProviderError) {
+          lastErr = err;
+        } else if (err?.name === "AbortError") {
+          lastErr = new LlmProviderError("AI generation timed out. Please try again.", {
+            status: 504,
+            retryable: true,
+            provider: this.name,
+          });
+        } else {
+          lastErr = new LlmProviderError("AI provider connection failed.", {
+            status: 502,
+            retryable: true,
+            provider: this.name,
+          });
+        }
+
+        if (
+          attempt === 0 &&
+          lastErr instanceof LlmProviderError &&
+          lastErr.retryable
+        ) {
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+        throw lastErr;
+      } finally {
+        clearTimeout(timer);
       }
-      throw new LlmProviderError("AI provider connection failed.", {
-        status: 502,
-        retryable: true,
-        provider: this.name,
-      });
-    } finally {
-      clearTimeout(timer);
     }
+
+    throw lastErr;
   }
 }
