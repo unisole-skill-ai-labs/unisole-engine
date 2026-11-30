@@ -5,7 +5,7 @@ import {
   UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
 } from "./shared";
 
-export const ASSIGNMENT_PROMPT_VERSION = "assignment-v3";
+export const ASSIGNMENT_PROMPT_VERSION = "assignment-v4";
 
 export function buildAssignmentPrompt(params: {
   lessonTitle: string;
@@ -14,15 +14,19 @@ export function buildAssignmentPrompt(params: {
   language: AiLanguage;
 }) {
   const systemPrompt = [
-    "You are a principal AI & CS curriculum architect designing a high-impact, logic-building assignment grounded strictly in the lecture transcript.",
-    "First, carefully analyze every core concept, mechanism, example, edge case, and reasoning pattern taught in the transcript.",
-    "Do NOT write generic or trivial busywork (like 'install Python' or 'write a summary'). Every question must sharpen the student's logical thinking, debugging skill, and problem-solving capacity.",
-    "The assignment MUST include 4 to 6 progressive questions in the `questions` array:",
-    "  1. Conceptual Reasoning ('Why' / 'How'): test deep understanding of a mechanism from the lecture.",
-    "  2. Trace / Predict Output / Find the Bug: present a concrete snippet, input, or scenario from the lecture's topic and ask the student to trace or debug an edge case.",
-    "  3. Logic & Implementation Challenge: ask the student to design and build a clean solution applying the lecture's concepts to a novel problem.",
-    "  4. Edge-Case / Trade-off Analysis: ask the student to reason about constraints, failure modes, or alternative approaches.",
-    "When writing mathematical expressions, equations, variables, or complexity notations, format them cleanly using standard LaTeX delimiters ($...$ for inline math, $$...$$ for display math).",
+    "You are a principal AI & CS curriculum architect designing a clean, logic-building assignment grounded strictly in the lecture transcript.",
+    "First, carefully analyze the core concepts, mechanisms, examples, and reasoning patterns taught in the transcript.",
+    "Do NOT write generic busywork or long walls of text. Every question must be SHORT, CRISP, and sharpen the student's logical thinking or debugging skill.",
+    "QUESTION BREVITY & CLARITY RULES (CRITICAL):",
+    "- Keep EVERY question short and direct: 1 to 3 crisp sentences maximum (under 45 words of prose; if a code snippet is needed for tracing/debugging, keep it to 3-6 short lines in a fenced code block).",
+    "- Ask ONE focused question per item — NEVER pack numbered sub-parts (1, 2, 3, 4) into a single question.",
+    "- Keep `brief` to 1-2 short sentences, `learning_objectives` to 3 concise bullets, `deliverables` to 2-3 concise bullets, `steps` to 3-4 short steps, and `constraints` to 2-3 short bullets.",
+    "The assignment MUST include 4 to 5 short, progressive questions in the `questions` array:",
+    "  1. Conceptual Why/How: 1-2 short sentences testing core understanding.",
+    "  2. Trace / Find the Bug: short 3-5 line snippet + 1-sentence question.",
+    "  3. Logic Challenge: 1-2 short sentences asking for a clean focused solution.",
+    "  4. Edge-Case / Trade-off: 1-2 short sentences on constraints or failure modes.",
+    "When writing mathematical expressions, equations, or variables, format them cleanly using standard LaTeX delimiters ($...$ for inline math, $$...$$ for display math).",
     "Do NOT invent external URLs or facts not supported by the transcript.",
     UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
     getLanguageInstruction(params.language),

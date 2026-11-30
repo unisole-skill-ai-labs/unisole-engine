@@ -208,9 +208,13 @@ function assignmentToMarkdown(data: AssignmentOutput): string {
       ? [
           "",
           "## Assignment Questions",
+          "",
           ...data.questions.flatMap((q, idx) => [
-            `${idx + 1}. **${q.question}** *(${q.marks ?? 10} Marks)*`,
-            ...(q.hint ? [`   - *Hint:* ${q.hint}`] : []),
+            `### Question ${idx + 1} (${q.marks ?? 10} Marks)`,
+            "",
+            q.question.trim(),
+            ...(q.hint ? ["", `- *Hint:* ${q.hint.trim()}`] : []),
+            "",
           ]),
         ]
       : [];
@@ -385,10 +389,10 @@ export const aiGenerationService = {
       generationType === "QUIZ"
         ? { count: parsed.data.count, difficulty: parsed.data.difficulty, language }
         : generationType === "SHORT_NOTES"
-        ? { length: parsed.data.length, language }
-        : generationType === "ASSIGNMENT"
-        ? { difficulty: parsed.data.difficulty, language }
-        : { language };
+          ? { length: parsed.data.length, language }
+          : generationType === "ASSIGNMENT"
+            ? { difficulty: parsed.data.difficulty, language }
+            : { language };
 
     const promptBundle = buildPromptForType({
       generationType,
@@ -1397,10 +1401,10 @@ export const aiGenerationService = {
 
     const storedPayload =
       transcript.processingStatus === "READY" &&
-      transcript.processedChunks &&
-      typeof transcript.processedChunks === "object" &&
-      (transcript.processedChunks as any).version === TRANSCRIPT_PIPELINE_VERSION &&
-      Array.isArray((transcript.processedChunks as any).chunks)
+        transcript.processedChunks &&
+        typeof transcript.processedChunks === "object" &&
+        (transcript.processedChunks as any).version === TRANSCRIPT_PIPELINE_VERSION &&
+        Array.isArray((transcript.processedChunks as any).chunks)
         ? (transcript.processedChunks as any)
         : null;
 
@@ -1521,13 +1525,13 @@ export const aiGenerationService = {
             visual:
               ch.diagramNodes.length >= 2
                 ? {
-                    type: "flow" as const,
-                    nodes: ch.diagramNodes.slice(0, 6),
-                    edges: ch.diagramNodes.slice(0, 5).map((n, idx) => ({
-                      from: n,
-                      to: ch.diagramNodes[idx + 1] || n,
-                    })).slice(0, -1),
-                  }
+                  type: "flow" as const,
+                  nodes: ch.diagramNodes.slice(0, 6),
+                  edges: ch.diagramNodes.slice(0, 5).map((n, idx) => ({
+                    from: n,
+                    to: ch.diagramNodes[idx + 1] || n,
+                  })).slice(0, -1),
+                }
                 : null,
           })),
           analogy: processedChunks[0].contextCarryover || processedChunks[0].summary,
