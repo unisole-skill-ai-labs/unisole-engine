@@ -1,6 +1,9 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { getLanguageInstruction, UNTRUSTED_TRANSCRIPT_SECURITY_RULE } from "../ai/prompts/shared";
+import {
+  PEDAGOGICAL_QUALITY_RULE,
+  UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
+} from "../ai/prompts/shared";
 import { AiLanguage } from "../ai/schemas";
 import { db } from "../db";
 import { lessons, lessonTranscripts } from "../db/schema";
@@ -14,7 +17,7 @@ import {
   LlmProvider,
 } from "./llm";
 
-export const TRANSCRIPT_PIPELINE_VERSION = "chunk-pipeline-v2";
+export const TRANSCRIPT_PIPELINE_VERSION = "chunk-pipeline-v3";
 
 export const SmartboardChunkStepSchema = z.object({
   title: z.string().min(2).max(160),
@@ -197,8 +200,9 @@ export const transcriptPipelineService = {
           const systemPrompt = [
             "You are a senior AI engineering educator converting a raw lecture transcript chunk-by-chunk into clean, structured English study material.",
             UNTRUSTED_TRANSCRIPT_SECURITY_RULE,
+            PEDAGOGICAL_QUALITY_RULE,
             "LANGUAGE REQUIREMENT (CRITICAL): The raw transcript may be in Hindi (Devanagari), Hinglish (Romanized Hindi), or mixed English.",
-            "You MUST translate and normalize ALL content into clear, natural, professional English.",
+            "You MUST translate and normalize ALL technical content into clear, natural, professional English.",
             "NEVER output Devanagari script or Romanized Hindi words (e.g., 'aur', 'mein', 'hota hai', 'samjhane ke liye', 'theek hai').",
             "Keep all technical terms, code identifiers, syntax, and formulas exact in English.",
             "Your job for this chunk:",
