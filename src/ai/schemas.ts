@@ -214,7 +214,7 @@ export const StudyBoardOutputSchema = z
           .strict()
       )
       .min(2)
-      .max(8),
+      .max(16),
     analogy: safeText(10, 800),
     worked_example: z
       .object({

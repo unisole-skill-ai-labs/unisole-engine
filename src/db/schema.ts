@@ -2472,6 +2472,10 @@ export const lessonTranscripts = pgTable(
     contentHash: varchar("content_hash", { length: 64 }).notNull(),
     tokenEstimate: integer("token_estimate").notNull(),
     wordCount: integer("word_count").default(0).notNull(),
+    processedChunks: jsonb("processed_chunks"),
+    processingStatus: varchar("processing_status", { length: 24 }).default("PENDING").notNull(),
+    processingError: text("processing_error"),
+    processedAt: timestamp("processed_at", { withTimezone: true, mode: "string" }),
     createdBy: varchar("created_by", { length: 64 }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()

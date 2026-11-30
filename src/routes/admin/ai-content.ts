@@ -10,6 +10,7 @@ import {
   isAiFeaturesEnabled,
   transcriptService,
 } from "../../services/transcript.service";
+import { transcriptPipelineService } from "../../services/transcript-pipeline.service";
 import { aiGenerationService } from "../../services/ai-generation.service";
 
 export const adminAiStatusRouter: Router = Router();
@@ -135,6 +136,23 @@ adminLessonTranscriptRouter.get(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const versions = await transcriptService.listVersions(req.params.id);
     res.json({ versions });
+  })
+);
+
+adminLessonTranscriptRouter.post(
+  "/process",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const active = await transcriptService.getActiveSummary(req.params.id);
+    if (!active) {
+      throw new NotFoundError("No active transcript found for this lesson");
+    }
+    const force = Boolean(req.body?.force);
+    const processed = await transcriptPipelineService.ensureTranscriptProcessed({
+      transcriptId: active.id,
+      force,
+    });
+    const updated = await transcriptService.getActiveSummary(req.params.id);
+    res.json({ transcript: updated, processed });
   })
 );
 
