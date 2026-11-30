@@ -16,14 +16,14 @@ async function run() {
       const gemini = new GeminiProvider({ apiKey: "dummy-key", model: bad });
       assert.equal(gemini.model, "disabled");
       await assert.rejects(
-        () => gemini.generateStructured({ system: "s", user: "u" }, z.object({ ok: z.boolean() })),
+        () => gemini.generateStructured({ systemPrompt: "s", userPrompt: "u" }, z.object({ ok: z.boolean() })),
         (err: unknown) => err instanceof LlmProviderError && err.status === 503
       );
 
       const groq = new GroqProvider({ apiKey: "dummy-key", model: bad });
       assert.equal(groq.model, "disabled");
       await assert.rejects(
-        () => groq.generateStructured({ system: "s", user: "u" }, z.object({ ok: z.boolean() })),
+        () => groq.generateStructured({ systemPrompt: "s", userPrompt: "u" }, z.object({ ok: z.boolean() })),
         (err: unknown) => err instanceof LlmProviderError && err.status === 503
       );
     }
