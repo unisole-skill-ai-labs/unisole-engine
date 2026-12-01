@@ -1,6 +1,7 @@
 import { db } from "../db";
 import { users, User, NewUser } from "../db/schema";
 import { eq, sql } from "drizzle-orm";
+import { notTestAccountSql } from "../utils/admin-roles";
 
 export const usersRepository = {
   async list(filters?: {
@@ -18,6 +19,7 @@ export const usersRepository = {
     assigned?: "ASSIGNED" | "UNASSIGNED";
     status?: "ON_TRACK" | "AT_RISK" | "INACTIVE";
     passwordFilter?: "HAS_PASSWORD" | "MUST_CHANGE" | "EXPIRED";
+    hideTestAccounts?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<{ items: any[]; total: number } | any[]> {
@@ -128,6 +130,10 @@ export const usersRepository = {
       whereClauses.push(sql`u.password IS NOT NULL AND u.must_change_password = true`);
     } else if (filters?.passwordFilter === "EXPIRED") {
       whereClauses.push(sql`u.password IS NOT NULL AND u.password_expires_at IS NOT NULL AND u.password_expires_at <= NOW()`);
+    }
+
+    if (filters?.hideTestAccounts) {
+      whereClauses.push(notTestAccountSql("u"));
     }
 
     const whereSql = whereClauses.length > 0 ? sql`WHERE ${sql.join(whereClauses, sql` AND `)}` : sql``;

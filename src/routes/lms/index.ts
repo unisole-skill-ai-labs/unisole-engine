@@ -26,11 +26,12 @@ import { enrollmentsController } from "../../controllers/enrollments.controller"
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
+import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
 
 const canManageCalendar = requireRole(["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"]);
-const canReviewSubmissions = requireRole(["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER", "MENTOR"]);
+const canReviewSubmissions = requireRole(["SUPER_ADMIN", "ADMIN", "MENTOR"]);
 
 const submissionUploadLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -309,21 +310,12 @@ lmsRouter.post(
 lmsRouter.get(
   "/assignment-submissions/:submissionId/files/:fileIndex",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const userRoles = [
-      req.user?.role,
-      ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
-      ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
-    ]
-      .filter(Boolean)
-      .map((r) => String(r).toUpperCase());
-    const isStaffOrMentor = userRoles.some((r) =>
-      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
-    );
+    const userRoles = extractUserRoles(req.user);
     const result = await assignmentSubmissionsService.streamFile(
       req.params.submissionId,
       Number(req.params.fileIndex),
       req.user!.id,
-      isStaffOrMentor,
+      userRoles,
       req.headers.range
     );
     res.status(result.statusCode);

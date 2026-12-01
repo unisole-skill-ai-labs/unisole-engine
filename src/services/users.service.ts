@@ -21,6 +21,7 @@ export const usersService = {
     assigned?: "ASSIGNED" | "UNASSIGNED";
     status?: "ON_TRACK" | "AT_RISK" | "INACTIVE";
     passwordFilter?: "HAS_PASSWORD" | "MUST_CHANGE" | "EXPIRED";
+    hideTestAccounts?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<any> {

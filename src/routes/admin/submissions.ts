@@ -4,35 +4,72 @@ import { CustomRequest, requireRole } from "../../middleware/auth";
 import { lmsService } from "../../services/lms.service";
 import { adminSubmissionsService } from "../../services/admin-submissions.service";
 import { assignmentSubmissionsService } from "../../services/assignment-submissions.service";
+import { extractUserRoles } from "../../utils/admin-roles";
 
 export const adminSubmissionsRouter: Router = Router();
 
 const canViewSubmissions = requireRole([
   "SUPER_ADMIN",
   "ADMIN",
-  "COURSE_MANAGER",
-  "PROGRAM_MANAGER",
   "MENTOR",
 ]);
 
 function extractCallerContext(req: CustomRequest) {
   const callerUserId = req.user!.id;
-  const callerRoles = [
-    req.user?.role,
-    ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
-    ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
-  ]
-    .filter(Boolean)
-    .map((r) => String(r).toUpperCase());
+  const callerRoles = extractUserRoles(req.user);
   return { callerUserId, callerRoles };
 }
+
+adminSubmissionsRouter.get(
+  "/unified",
+  canViewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
+    const { courseId, status, search, includeTestAccounts, includeUnlinked, page, limit } = req.query;
+    const result = await adminSubmissionsService.getUnifiedAssignments({
+      callerUserId,
+      callerRoles,
+      courseId: courseId ? String(courseId) : undefined,
+      status: status ? String(status) : undefined,
+      search: search ? String(search) : undefined,
+      includeTestAccounts: String(includeTestAccounts) === "true",
+      includeUnlinked: String(includeUnlinked) === "true",
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 20,
+    });
+    res.json(result);
+  })
+);
+
+adminSubmissionsRouter.get(
+  "/unified/:assignmentId",
+  canViewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
+    const { status, search, includeTestAccounts, page, limit } = req.query;
+    const result = await adminSubmissionsService.getUnifiedAssignmentDetail({
+      callerUserId,
+      callerRoles,
+      assignmentId: String(req.params.assignmentId),
+      status: status ? String(status) : undefined,
+      search: search ? String(search) : undefined,
+      includeTestAccounts: String(includeTestAccounts) === "true",
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+    });
+    res.json(result);
+  })
+);
 
 adminSubmissionsRouter.get(
   "/assignment-uploads",
   canViewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
     const { assignmentId, status, search, page, limit } = req.query;
     const result = await assignmentSubmissionsService.listForAdmin({
+      callerUserId,
+      callerRoles,
       assignmentId: assignmentId ? String(assignmentId) : undefined,
       status: status ? String(status) : undefined,
       search: search ? String(search) : undefined,
@@ -47,11 +84,13 @@ adminSubmissionsRouter.patch(
   "/assignment-uploads/:submissionId/review",
   canViewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
     const { reviewStatus, adminComment } = req.body || {};
     const updated = await assignmentSubmissionsService.review(
       String(req.params.submissionId),
-      req.user!.id,
-      { reviewStatus, adminComment }
+      callerUserId,
+      { reviewStatus, adminComment },
+      callerRoles
     );
     res.json({ submission: updated });
   })

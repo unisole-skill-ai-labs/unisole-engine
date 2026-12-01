@@ -23,6 +23,7 @@ import {
 } from "../db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { getCanonicalPathway, CANONICAL_GROUPS } from "../constants/canonical-catalog";
+import { canAccessSubmissionsRoles, isActiveMenteeOf, isFullAdminRoles, isMentorScopedReviewer } from "../utils/admin-roles";
 import { sanitizeAttachmentForClient } from "./assignment-attachment.service";
 import { sanitizeResourcesForClient } from "./lesson-resources.service";
 import { appCache } from "../utils/cache";
@@ -2556,10 +2557,11 @@ export const lmsService = {
     const limit = Math.min(100, Math.max(1, Number(options.limit) || 20));
     const offset = (page - 1) * limit;
 
-    const isAdminOrManager = callerRoles.some((r) =>
-      ["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
-    );
-    const isMentorOnly = callerRoles.includes("MENTOR") && !isAdminOrManager;
+    const isAdminOrManager = isFullAdminRoles(callerRoles);
+    const isMentorOnly = isMentorScopedReviewer(callerRoles);
+    if (!canAccessSubmissionsRoles(callerRoles)) {
+      throw new ForbiddenError("You do not have permission to view submissions.");
+    }
 
     const whereClauses: any[] = [];
 
@@ -2872,11 +2874,37 @@ export const lmsService = {
     };
   },
 
-  async gradeSubmission(submissionId: string, mentorUserId: string, data: {
-    score: number;
-    mentorFeedback?: string;
-    status?: string;
-  }) {
+  async gradeSubmission(
+    submissionId: string,
+    mentorUserId: string,
+    data: {
+      score: number;
+      mentorFeedback?: string;
+      status?: string;
+    },
+    callerRoles: string[] = []
+  ) {
+    if (!canAccessSubmissionsRoles(callerRoles)) {
+      throw new ForbiddenError("You do not have permission to review or grade submissions.");
+    }
+
+    const existingRows = await db
+      .select({ id: submissions.id, userId: submissions.userId })
+      .from(submissions)
+      .where(eq(submissions.id, submissionId))
+      .limit(1);
+
+    if (existingRows.length === 0) {
+      throw new NotFoundError("Submission not found");
+    }
+
+    if (isMentorScopedReviewer(callerRoles)) {
+      const allowed = await isActiveMenteeOf(mentorUserId, existingRows[0].userId);
+      if (!allowed) {
+        throw new ForbiddenError("You can only review submissions from your active mentees.");
+      }
+    }
+
     const updatePayload: any = {
       score: data.score,
       mentorFeedback: data.mentorFeedback || "Good effort. Review the suggestions for optimization.",

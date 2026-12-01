@@ -11,6 +11,7 @@ import {
   moduleLessons,
 } from "../db/schema";
 import { sql, eq } from "drizzle-orm";
+import { isFullAdminRoles, isMentorScopedReviewer, notTestAccountSql } from "../utils/admin-roles";
 
 /**
  * ============================================================================
@@ -385,6 +386,184 @@ export const dashboardService = {
       },
       benchmarks: academicBenchmarks,
       highlightCards: topCourses,
+    };
+  },
+
+  async getSummaryLite(options: { callerUserId: string; callerRoles: string[] }) {
+    const isAdmin = isFullAdminRoles(options.callerRoles);
+    const isMentor = isMentorScopedReviewer(options.callerRoles);
+
+    if (!isAdmin && !isMentor) {
+      return {
+        toReview: 0,
+        totalLearners: 0,
+        activeCourses: 0,
+        latestSubmissions: [],
+      };
+    }
+
+    const mentorLegacyFilter = isMentor
+      ? sql`AND EXISTS (
+          SELECT 1 FROM mentor_mentees mm
+          JOIN mentors m ON m.id = mm.mentor_id
+          WHERE mm.mentee_id = s.user_id
+            AND m.user_id = ${options.callerUserId}
+            AND mm.status = 'ACTIVE'
+        )`
+      : sql``;
+
+    const mentorUploadFilter = isMentor
+      ? sql`AND EXISTS (
+          SELECT 1 FROM mentor_mentees mm
+          JOIN mentors m ON m.id = mm.mentor_id
+          WHERE mm.mentee_id = asub.student_id
+            AND m.user_id = ${options.callerUserId}
+            AND mm.status = 'ACTIVE'
+        )`
+      : sql``;
+
+    const notTest = notTestAccountSql("u");
+    const caRegRes = await db.execute<any>(sql`SELECT to_regclass('public.course_assignments') AS reg`);
+    const hasCourseAssignments = Boolean((caRegRes.rows || caRegRes)[0]?.reg);
+
+    const legacyLinkedCond = hasCourseAssignments
+      ? sql`(
+          (s.lesson_id IS NOT NULL AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = s.lesson_id::text))
+          OR (s.assignment_id IS NOT NULL AND EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.id::text = s.assignment_id::text))
+        )`
+      : sql`(s.lesson_id IS NOT NULL AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = s.lesson_id::text))`;
+
+    const toReviewRes = await db.execute(sql`
+      SELECT (
+        (SELECT COUNT(*)::int
+         FROM submissions s
+         JOIN users u ON u.id::text = s.user_id::text
+         WHERE UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
+           AND UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
+           AND ${legacyLinkedCond}
+           AND ${notTest}
+           ${mentorLegacyFilter})
+        +
+        (SELECT COUNT(*)::int
+         FROM lesson_assignment_submissions asub
+         JOIN users u ON u.id::text = asub.student_id::text
+         WHERE COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED'
+           AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = asub.assignment_id::text)
+           AND ${notTest}
+           ${mentorUploadFilter})
+      ) AS total
+    `);
+
+    const totalLearnersRes = isMentor
+      ? await db.execute(sql`
+          SELECT COUNT(DISTINCT mm.mentee_id)::int AS total
+          FROM mentor_mentees mm
+          JOIN mentors m ON m.id = mm.mentor_id
+          JOIN users u ON u.id = mm.mentee_id
+          WHERE m.user_id = ${options.callerUserId}
+            AND mm.status = 'ACTIVE'
+            AND ${notTest}
+        `)
+      : await db.execute(sql`
+          SELECT COUNT(DISTINCT e.user_id)::int AS total
+          FROM enrollments e
+          JOIN users u ON u.id = e.user_id
+          WHERE e.status::text IN ('ACTIVE', 'COMPLETED')
+            AND ${notTest}
+        `);
+
+    const activeCoursesRes = isMentor
+      ? await db.execute(sql`
+          SELECT COUNT(DISTINCT COALESCE(c.id, p.id))::int AS total
+          FROM mentor_mentees mm
+          JOIN mentors m ON m.id = mm.mentor_id
+          JOIN enrollments e ON e.user_id = mm.mentee_id AND e.status::text IN ('ACTIVE', 'COMPLETED')
+          LEFT JOIN courses c ON c.id = e.item_id OR c.slug = e.item_id
+          LEFT JOIN pathways p ON p.id = e.pathway_id OR p.id = e.item_id
+          WHERE m.user_id = ${options.callerUserId}
+            AND mm.status = 'ACTIVE'
+            AND (c.id IS NOT NULL OR p.id IS NOT NULL)
+        `)
+      : await db.execute(sql`
+          SELECT COUNT(*)::int AS total
+          FROM courses
+          WHERE UPPER(COALESCE(status::text, 'DRAFT')) = 'PUBLISHED'
+        `);
+
+    const caJoinSql = hasCourseAssignments
+      ? sql`LEFT JOIN course_assignments ca ON ca.id::text = s.assignment_id::text`
+      : sql``;
+    const legacyTitleSql = hasCourseAssignments
+      ? sql`COALESCE(l.title, ca.title, 'Deleted activity')::text`
+      : sql`COALESCE(l.title, 'Deleted activity')::text`;
+    const legacyExistsSql = hasCourseAssignments
+      ? sql`(l.id IS NOT NULL OR ca.id IS NOT NULL)`
+      : sql`(l.id IS NOT NULL)`;
+
+    const latestRes = await db.execute(sql`
+      SELECT * FROM (
+        SELECT
+          s.id::text AS id,
+          'legacy'::text AS source,
+          COALESCE(s.lesson_id, s.assignment_id)::text AS assignment_id,
+          ${legacyTitleSql} AS assignment_title,
+          s.user_id::text AS student_id,
+          COALESCE(u.name, 'Student')::text AS student_name,
+          COALESCE(NULLIF(s.created_at::text, '')::timestamptz, NOW()) AS submitted_at,
+          COALESCE(s.status::text, 'PENDING')::text AS status
+        FROM submissions s
+        JOIN users u ON u.id::text = s.user_id::text
+        LEFT JOIN lessons l ON l.id::text = s.lesson_id::text
+        ${caJoinSql}
+        WHERE UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
+          AND UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
+          AND ${legacyExistsSql}
+          AND ${notTest}
+          ${mentorLegacyFilter}
+
+        UNION ALL
+
+        SELECT
+          asub.id::text AS id,
+          'upload'::text AS source,
+          asub.assignment_id::text AS assignment_id,
+          COALESCE(l.title, 'Deleted activity')::text AS assignment_title,
+          asub.student_id::text AS student_id,
+          COALESCE(u.name, 'Student')::text AS student_name,
+          COALESCE(asub.updated_at, asub.created_at, NOW())::timestamptz AS submitted_at,
+          COALESCE(asub.review_status::text, 'NOT_REVIEWED')::text AS status
+        FROM lesson_assignment_submissions asub
+        JOIN users u ON u.id::text = asub.student_id::text
+        LEFT JOIN lessons l ON l.id::text = asub.assignment_id::text
+        WHERE COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED'
+          AND l.id IS NOT NULL
+          AND ${notTest}
+          ${mentorUploadFilter}
+      ) combined
+      ORDER BY submitted_at DESC
+      LIMIT 8
+    `);
+
+    const toReview = Number((toReviewRes.rows?.[0] as any)?.total || 0);
+    const totalLearners = Number((totalLearnersRes.rows?.[0] as any)?.total || 0);
+    const activeCourses = Number((activeCoursesRes.rows?.[0] as any)?.total || 0);
+
+    const latestSubmissions = (latestRes.rows || []).map((r: any) => ({
+      id: r.id,
+      source: r.source,
+      assignmentId: r.assignment_id,
+      assignmentTitle: r.assignment_title,
+      studentId: r.student_id,
+      studentName: r.student_name,
+      submittedAt: r.submitted_at,
+      status: r.status,
+    }));
+
+    return {
+      toReview,
+      totalLearners,
+      activeCourses,
+      latestSubmissions,
     };
   },
 };

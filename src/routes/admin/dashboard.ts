@@ -4,3 +4,4 @@ import { adminDashboardController } from "../../controllers/admin/dashboard.cont
 export const adminDashboardRouter: Router = Router();
 
 adminDashboardRouter.get("/stats", adminDashboardController.getStats);
+adminDashboardRouter.get("/summary-lite", adminDashboardController.getSummaryLite);
