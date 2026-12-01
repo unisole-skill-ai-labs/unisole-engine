@@ -1175,6 +1175,10 @@ export async function initializeDatabase() {
         ON "public"."lesson_assignment_submissions" ("student_id");
       CREATE INDEX IF NOT EXISTS "idx_lesson_assignment_submissions_status"
         ON "public"."lesson_assignment_submissions" ("review_status");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_assignment_submissions_assignment_status_updated"
+        ON "public"."lesson_assignment_submissions" ("assignment_id", "review_status", "updated_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_submissions_status_created"
+        ON "public"."submissions" ("status", "created_at" DESC);
       ALTER TABLE "public"."lesson_assignment_submissions"
         ADD COLUMN IF NOT EXISTS "links" jsonb DEFAULT '[]'::jsonb NOT NULL;
     `);

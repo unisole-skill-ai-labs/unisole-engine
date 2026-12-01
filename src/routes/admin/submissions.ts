@@ -21,6 +21,47 @@ function extractCallerContext(req: CustomRequest) {
 }
 
 adminSubmissionsRouter.get(
+  "/unified",
+  canViewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
+    const { courseId, status, search, includeTestAccounts, includeUnlinked, page, limit } = req.query;
+    const result = await adminSubmissionsService.getUnifiedAssignments({
+      callerUserId,
+      callerRoles,
+      courseId: courseId ? String(courseId) : undefined,
+      status: status ? String(status) : undefined,
+      search: search ? String(search) : undefined,
+      includeTestAccounts: String(includeTestAccounts) === "true",
+      includeUnlinked: String(includeUnlinked) === "true",
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 20,
+    });
+    res.json(result);
+  })
+);
+
+adminSubmissionsRouter.get(
+  "/unified/:assignmentId",
+  canViewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
+    const { status, search, includeTestAccounts, page, limit } = req.query;
+    const result = await adminSubmissionsService.getUnifiedAssignmentDetail({
+      callerUserId,
+      callerRoles,
+      assignmentId: String(req.params.assignmentId),
+      status: status ? String(status) : undefined,
+      search: search ? String(search) : undefined,
+      includeTestAccounts: String(includeTestAccounts) === "true",
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+    });
+    res.json(result);
+  })
+);
+
+adminSubmissionsRouter.get(
   "/assignment-uploads",
   canViewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
