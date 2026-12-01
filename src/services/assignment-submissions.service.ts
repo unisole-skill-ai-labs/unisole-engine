@@ -358,6 +358,13 @@ export const assignmentSubmissionsService = {
       savedRow = inserted;
     }
 
+    // Mark assignment lesson as completed in student progress so green tick appears immediately
+    await lmsService
+      .markLessonProgress(student.id, { lessonId: assignmentId, isCompleted: true })
+      .catch((err) => {
+        console.warn("[submission] failed to mark lesson progress complete:", err?.message || err);
+      });
+
     return sanitizeSubmissionForClient(savedRow);
   },
 
