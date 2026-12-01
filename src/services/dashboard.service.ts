@@ -423,26 +423,32 @@ export const dashboardService = {
       : sql``;
 
     const notTest = notTestAccountSql("u");
+    const caRegRes = await db.execute<any>(sql`SELECT to_regclass('public.course_assignments') AS reg`);
+    const hasCourseAssignments = Boolean((caRegRes.rows || caRegRes)[0]?.reg);
+
+    const legacyLinkedCond = hasCourseAssignments
+      ? sql`(
+          (s.lesson_id IS NOT NULL AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = s.lesson_id::text))
+          OR (s.assignment_id IS NOT NULL AND EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.id::text = s.assignment_id::text))
+        )`
+      : sql`(s.lesson_id IS NOT NULL AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = s.lesson_id::text))`;
 
     const toReviewRes = await db.execute(sql`
       SELECT (
         (SELECT COUNT(*)::int
          FROM submissions s
-         JOIN users u ON u.id = s.user_id
-         WHERE UPPER(COALESCE(s.type, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
-           AND UPPER(COALESCE(s.status, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
-           AND (
-             (s.lesson_id IS NOT NULL AND EXISTS (SELECT 1 FROM lessons l WHERE l.id = s.lesson_id))
-             OR (s.assignment_id IS NOT NULL AND EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.id = s.assignment_id))
-           )
+         JOIN users u ON u.id::text = s.user_id::text
+         WHERE UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
+           AND UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
+           AND ${legacyLinkedCond}
            AND ${notTest}
            ${mentorLegacyFilter})
         +
         (SELECT COUNT(*)::int
          FROM lesson_assignment_submissions asub
-         JOIN users u ON u.id = asub.student_id
-         WHERE COALESCE(asub.review_status, 'NOT_REVIEWED') = 'NOT_REVIEWED'
-           AND EXISTS (SELECT 1 FROM lessons l WHERE l.id = asub.assignment_id)
+         JOIN users u ON u.id::text = asub.student_id::text
+         WHERE COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED'
+           AND EXISTS (SELECT 1 FROM lessons l WHERE l.id::text = asub.assignment_id::text)
            AND ${notTest}
            ${mentorUploadFilter})
       ) AS total
@@ -484,24 +490,34 @@ export const dashboardService = {
           WHERE UPPER(COALESCE(status::text, 'DRAFT')) = 'PUBLISHED'
         `);
 
+    const caJoinSql = hasCourseAssignments
+      ? sql`LEFT JOIN course_assignments ca ON ca.id::text = s.assignment_id::text`
+      : sql``;
+    const legacyTitleSql = hasCourseAssignments
+      ? sql`COALESCE(l.title, ca.title, 'Deleted activity')::text`
+      : sql`COALESCE(l.title, 'Deleted activity')::text`;
+    const legacyExistsSql = hasCourseAssignments
+      ? sql`(l.id IS NOT NULL OR ca.id IS NOT NULL)`
+      : sql`(l.id IS NOT NULL)`;
+
     const latestRes = await db.execute(sql`
       SELECT * FROM (
         SELECT
           s.id::text AS id,
           'legacy'::text AS source,
           COALESCE(s.lesson_id, s.assignment_id)::text AS assignment_id,
-          COALESCE(l.title, ca.title, 'Deleted activity')::text AS assignment_title,
+          ${legacyTitleSql} AS assignment_title,
           s.user_id::text AS student_id,
           COALESCE(u.name, 'Student')::text AS student_name,
           COALESCE(NULLIF(s.created_at::text, '')::timestamptz, NOW()) AS submitted_at,
-          COALESCE(s.status, 'PENDING')::text AS status
+          COALESCE(s.status::text, 'PENDING')::text AS status
         FROM submissions s
-        JOIN users u ON u.id = s.user_id
-        LEFT JOIN lessons l ON l.id = s.lesson_id
-        LEFT JOIN course_assignments ca ON ca.id = s.assignment_id
-        WHERE UPPER(COALESCE(s.type, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
-          AND UPPER(COALESCE(s.status, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
-          AND (l.id IS NOT NULL OR ca.id IS NOT NULL)
+        JOIN users u ON u.id::text = s.user_id::text
+        LEFT JOIN lessons l ON l.id::text = s.lesson_id::text
+        ${caJoinSql}
+        WHERE UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
+          AND UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')
+          AND ${legacyExistsSql}
           AND ${notTest}
           ${mentorLegacyFilter}
 
@@ -515,11 +531,11 @@ export const dashboardService = {
           asub.student_id::text AS student_id,
           COALESCE(u.name, 'Student')::text AS student_name,
           COALESCE(asub.updated_at, asub.created_at, NOW())::timestamptz AS submitted_at,
-          COALESCE(asub.review_status, 'NOT_REVIEWED')::text AS status
+          COALESCE(asub.review_status::text, 'NOT_REVIEWED')::text AS status
         FROM lesson_assignment_submissions asub
-        JOIN users u ON u.id = asub.student_id
-        LEFT JOIN lessons l ON l.id = asub.assignment_id
-        WHERE COALESCE(asub.review_status, 'NOT_REVIEWED') = 'NOT_REVIEWED'
+        JOIN users u ON u.id::text = asub.student_id::text
+        LEFT JOIN lessons l ON l.id::text = asub.assignment_id::text
+        WHERE COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED'
           AND l.id IS NOT NULL
           AND ${notTest}
           ${mentorUploadFilter}

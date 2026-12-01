@@ -696,6 +696,7 @@ export const adminSubmissionsService = {
     const { isAdminOrManager, isMentorOnly } = getCallerScope(params.callerRoles);
     const allowTest = isAdminOrManager && Boolean(params.includeTestAccounts);
     const allowUnlinked = isAdminOrManager && Boolean(params.includeUnlinked);
+    const hasCa = await hasCourseAssignmentsTable();
 
     const page = Math.max(1, params.page || 1);
     const limit = Math.min(100, Math.max(1, params.limit || 20));
@@ -706,26 +707,37 @@ export const adminSubmissionsService = {
       ? sql`AND EXISTS (
           SELECT 1 FROM mentor_mentees mm
           JOIN mentors m ON m.id = mm.mentor_id
-          WHERE mm.mentee_id = s.user_id AND m.user_id = ${params.callerUserId} AND mm.status = 'ACTIVE'
+          WHERE mm.mentee_id::text = s.user_id::text AND m.user_id::text = ${params.callerUserId} AND mm.status = 'ACTIVE'
         )`
       : sql``;
     const mentorUpload = isMentorOnly
       ? sql`AND EXISTS (
           SELECT 1 FROM mentor_mentees mm
           JOIN mentors m ON m.id = mm.mentor_id
-          WHERE mm.mentee_id = asub.student_id AND m.user_id = ${params.callerUserId} AND mm.status = 'ACTIVE'
+          WHERE mm.mentee_id::text = asub.student_id::text AND m.user_id::text = ${params.callerUserId} AND mm.status = 'ACTIVE'
         )`
       : sql``;
 
-    const linkedCond = allowUnlinked ? sql`TRUE` : sql`(l.id IS NOT NULL OR ca.id IS NOT NULL)`;
+    const caJoinSql = hasCa ? sql`LEFT JOIN course_assignments ca ON ca.id::text = u.aid` : sql``;
+    const titleExpr = hasCa
+      ? sql`COALESCE(l.title, ca.title, 'Deleted activity')::text`
+      : sql`COALESCE(l.title, 'Deleted activity')::text`;
+    const linkedCond = allowUnlinked
+      ? sql`TRUE`
+      : hasCa
+      ? sql`(l.id IS NOT NULL OR ca.id IS NOT NULL)`
+      : sql`(l.id IS NOT NULL)`;
+    const courseJoinExpr = hasCa
+      ? sql`COALESCE(cm.course_id::text, ca.course_id::text, u.s_course_id)`
+      : sql`COALESCE(cm.course_id::text, u.s_course_id)`;
     const courseCond =
       params.courseId && params.courseId !== "ALL"
-        ? sql`AND (c.id = ${params.courseId} OR s_course_id = ${params.courseId})`
+        ? sql`AND (c.id::text = ${params.courseId} OR u.s_course_id = ${params.courseId})`
         : sql``;
     const searchCond =
       params.search && params.search.trim()
         ? sql`AND (
-            COALESCE(l.title, ca.title, 'Deleted activity') ILIKE ${`%${params.search.trim()}%`}
+            ${titleExpr} ILIKE ${`%${params.search.trim()}%`}
             OR COALESCE(c.title, '') ILIKE ${`%${params.search.trim()}%`}
           )`
         : sql``;
@@ -745,7 +757,7 @@ export const adminSubmissionsService = {
           (UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')) AS is_pending,
           COALESCE(NULLIF(s.created_at::text, '')::timestamptz, NOW()) AS submitted_at
         FROM submissions s
-        JOIN users u ON u.id = s.user_id
+        JOIN users u ON u.id::text = s.user_id::text
         WHERE UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
           AND UPPER(COALESCE(s.status::text, 'PENDING')) <> 'DRAFT'
           AND COALESCE(NULLIF(s.lesson_id, ''), NULLIF(s.assignment_id, '')) IS NOT NULL
@@ -757,18 +769,18 @@ export const adminSubmissionsService = {
         SELECT
           asub.assignment_id::text AS aid,
           NULL::text AS s_course_id,
-          (COALESCE(asub.review_status, 'NOT_REVIEWED') = 'NOT_REVIEWED') AS is_pending,
+          (COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED') AS is_pending,
           COALESCE(asub.updated_at, asub.created_at, NOW())::timestamptz AS submitted_at
         FROM lesson_assignment_submissions asub
-        JOIN users u ON u.id = asub.student_id
+        JOIN users u ON u.id::text = asub.student_id::text
         WHERE ${notTest}
           ${mentorUpload}
       ),
       grouped AS (
         SELECT
           u.aid AS assignment_id,
-          COALESCE(l.title, ca.title, 'Deleted activity')::text AS title,
-          COALESCE(c.id, u.s_course_id, '')::text AS course_id,
+          ${titleExpr} AS title,
+          COALESCE(c.id::text, u.s_course_id, '')::text AS course_id,
           COALESCE(c.title, '')::text AS course_title,
           COALESCE(m.title, '')::text AS module_title,
           COUNT(*)::int AS total_submissions,
@@ -776,20 +788,20 @@ export const adminSubmissionsService = {
           SUM(CASE WHEN NOT u.is_pending THEN 1 ELSE 0 END)::int AS reviewed_count,
           MAX(u.submitted_at) AS latest_submitted_at
         FROM unified u
-        LEFT JOIN lessons l ON l.id = u.aid
-        LEFT JOIN course_assignments ca ON ca.id = u.aid
+        LEFT JOIN lessons l ON l.id::text = u.aid
+        ${caJoinSql}
         LEFT JOIN LATERAL (
-          SELECT ml.module_id FROM module_lessons ml WHERE ml.lesson_id = l.id LIMIT 1
+          SELECT ml.module_id FROM module_lessons ml WHERE ml.lesson_id::text = l.id::text LIMIT 1
         ) ml ON TRUE
-        LEFT JOIN modules m ON m.id = ml.module_id
+        LEFT JOIN modules m ON m.id::text = ml.module_id::text
         LEFT JOIN LATERAL (
-          SELECT cm.course_id FROM course_modules cm WHERE cm.module_id = m.id LIMIT 1
+          SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
         ) cm ON TRUE
-        LEFT JOIN courses c ON c.id = COALESCE(cm.course_id, ca.course_id, u.s_course_id)
+        LEFT JOIN courses c ON c.id::text = ${courseJoinExpr}
         WHERE ${linkedCond}
           ${courseCond}
           ${searchCond}
-        GROUP BY u.aid, COALESCE(l.title, ca.title, 'Deleted activity'), COALESCE(c.id, u.s_course_id, ''), COALESCE(c.title, ''), COALESCE(m.title, '')
+        GROUP BY u.aid, ${titleExpr}, COALESCE(c.id::text, u.s_course_id, ''), COALESCE(c.title, ''), COALESCE(m.title, '')
         ${havingCond}
       ),
       counted AS (
@@ -833,27 +845,39 @@ export const adminSubmissionsService = {
   }) {
     const { isAdminOrManager, isMentorOnly } = getCallerScope(params.callerRoles);
     const allowTest = isAdminOrManager && Boolean(params.includeTestAccounts);
+    const hasCa = await hasCourseAssignmentsTable();
     const page = Math.max(1, params.page || 1);
     const limit = Math.min(100, Math.max(1, params.limit || 25));
     const offset = (page - 1) * limit;
 
+    const caJoinMeta = hasCa ? sql`LEFT JOIN course_assignments ca ON ca.id::text = x.aid` : sql``;
+    const metaTitle = hasCa
+      ? sql`COALESCE(l.title, ca.title, 'Deleted activity')::text`
+      : sql`COALESCE(l.title, 'Deleted activity')::text`;
+    const metaInstructions = hasCa
+      ? sql`COALESCE(l.content, ca.description, '')::text`
+      : sql`COALESCE(l.content, '')::text`;
+    const metaCourseJoin = hasCa
+      ? sql`COALESCE(cm.course_id::text, ca.course_id::text)`
+      : sql`cm.course_id::text`;
+
     const metaRes = await db.execute<any>(sql`
       SELECT
-        COALESCE(l.title, ca.title, 'Deleted activity')::text AS title,
-        COALESCE(l.content, ca.description, '')::text AS instructions,
+        ${metaTitle} AS title,
+        ${metaInstructions} AS instructions,
         COALESCE(c.title, '')::text AS course_title,
         COALESCE(m.title, '')::text AS module_title
       FROM (SELECT ${params.assignmentId}::text AS aid) x
-      LEFT JOIN lessons l ON l.id = x.aid
-      LEFT JOIN course_assignments ca ON ca.id = x.aid
+      LEFT JOIN lessons l ON l.id::text = x.aid
+      ${caJoinMeta}
       LEFT JOIN LATERAL (
-        SELECT ml.module_id FROM module_lessons ml WHERE ml.lesson_id = l.id LIMIT 1
+        SELECT ml.module_id FROM module_lessons ml WHERE ml.lesson_id::text = l.id::text LIMIT 1
       ) ml ON TRUE
-      LEFT JOIN modules m ON m.id = ml.module_id
+      LEFT JOIN modules m ON m.id::text = ml.module_id::text
       LEFT JOIN LATERAL (
-        SELECT cm.course_id FROM course_modules cm WHERE cm.module_id = m.id LIMIT 1
+        SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
       ) cm ON TRUE
-      LEFT JOIN courses c ON c.id = COALESCE(cm.course_id, ca.course_id)
+      LEFT JOIN courses c ON c.id::text = ${metaCourseJoin}
       LIMIT 1
     `);
     const meta = metaRes.rows?.[0] || {
@@ -910,7 +934,7 @@ export const adminSubmissionsService = {
           COALESCE(s.mentor_feedback, '')::text AS admin_comment,
           s.evaluated_at::text AS reviewed_at
         FROM submissions s
-        JOIN users u ON u.id = s.user_id
+        JOIN users u ON u.id::text = s.user_id::text
         WHERE COALESCE(NULLIF(s.lesson_id, ''), NULLIF(s.assignment_id, '')) = ${params.assignmentId}
           AND UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
           AND UPPER(COALESCE(s.status::text, 'PENDING')) <> 'DRAFT'
@@ -927,8 +951,8 @@ export const adminSubmissionsService = {
           COALESCE(u.email, '')::text AS student_email,
           COALESCE(u.phone, '')::text AS student_phone,
           COALESCE(asub.updated_at, asub.created_at, NOW())::timestamptz AS submitted_at,
-          (COALESCE(asub.review_status, 'NOT_REVIEWED') = 'NOT_REVIEWED') AS is_pending,
-          COALESCE(asub.review_status, 'NOT_REVIEWED')::text AS raw_status,
+          (COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED') AS is_pending,
+          COALESCE(asub.review_status::text, 'NOT_REVIEWED')::text AS raw_status,
           COALESCE(asub.text, '')::text AS text_content,
           COALESCE(asub.files, '[]'::jsonb) AS files,
           COALESCE(asub.links, '[]'::jsonb) AS links,
@@ -937,8 +961,8 @@ export const adminSubmissionsService = {
           COALESCE(asub.admin_comment, '')::text AS admin_comment,
           asub.reviewed_at::text AS reviewed_at
         FROM lesson_assignment_submissions asub
-        JOIN users u ON u.id = asub.student_id
-        WHERE asub.assignment_id = ${params.assignmentId}
+        JOIN users u ON u.id::text = asub.student_id::text
+        WHERE asub.assignment_id::text = ${params.assignmentId}
           AND ${notTest}
           ${mentorUpload}
       ),
