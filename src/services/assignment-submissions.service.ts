@@ -14,6 +14,12 @@ import {
 } from "./file-storage.service";
 import { lmsService } from "./lms.service";
 import { TempUploadedFile } from "../utils/multipart-upload";
+import {
+  canAccessSubmissionsRoles,
+  isActiveMenteeOf,
+  isFullAdminRoles,
+  isMentorScopedReviewer,
+} from "../utils/admin-roles";
 
 export const MAX_SUBMISSION_FILES = 5;
 export const MAX_SUBMISSION_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -359,7 +365,7 @@ export const assignmentSubmissionsService = {
     submissionId: string,
     fileIndex: number,
     callerUserId: string,
-    isStaffOrMentor: boolean,
+    callerRoles: string[],
     rangeHeader?: string
   ) {
     const rows = await db
@@ -372,8 +378,18 @@ export const assignmentSubmissionsService = {
       throw new NotFoundError("Submission not found");
     }
     const sub = rows[0];
-    if (!isStaffOrMentor && String(sub.studentId) !== String(callerUserId)) {
-      throw new ForbiddenError("You do not have permission to access this submission file.");
+    const isOwner = String(sub.studentId) === String(callerUserId);
+    if (!isOwner) {
+      if (isFullAdminRoles(callerRoles)) {
+        // allowed
+      } else if (isMentorScopedReviewer(callerRoles)) {
+        const isMentee = await isActiveMenteeOf(callerUserId, sub.studentId);
+        if (!isMentee) {
+          throw new ForbiddenError("You can only access submission files for your active mentees.");
+        }
+      } else {
+        throw new ForbiddenError("You do not have permission to access this submission file.");
+      }
     }
 
     const files = Array.isArray(sub.files) ? (sub.files as StoredSubmissionFile[]) : [];
@@ -392,17 +408,31 @@ export const assignmentSubmissionsService = {
   },
 
   async listForAdmin(params: {
+    callerUserId: string;
+    callerRoles: string[];
     assignmentId?: string;
     status?: string;
     search?: string;
     page?: number;
     limit?: number;
   }) {
+    if (!canAccessSubmissionsRoles(params.callerRoles)) {
+      throw new ForbiddenError("You do not have permission to view submissions.");
+    }
     const page = Math.max(1, params.page || 1);
     const limit = Math.min(100, Math.max(1, params.limit || 30));
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [];
+    if (isMentorScopedReviewer(params.callerRoles)) {
+      conditions.push(sql`EXISTS (
+        SELECT 1 FROM mentor_mentees mm
+        JOIN mentors m ON m.id = mm.mentor_id
+        WHERE mm.mentee_id = ${assignmentSubmissions.studentId}
+          AND m.user_id = ${params.callerUserId}
+          AND mm.status = 'ACTIVE'
+      )`);
+    }
     if (params.assignmentId) {
       conditions.push(sql`${assignmentSubmissions.assignmentId}::text = ${params.assignmentId}::text`);
     }
@@ -454,19 +484,29 @@ export const assignmentSubmissionsService = {
   async review(
     submissionId: string,
     reviewerId: string,
-    body: { reviewStatus: string; adminComment?: string | null }
+    body: { reviewStatus: string; adminComment?: string | null },
+    callerRoles: string[] = []
   ) {
+    if (!canAccessSubmissionsRoles(callerRoles)) {
+      throw new ForbiddenError("You do not have permission to review submissions.");
+    }
     const status = String(body.reviewStatus || "").toUpperCase();
     if (!["NOT_REVIEWED", "REVIEWED"].includes(status)) {
       throw new ValidationError("reviewStatus must be NOT_REVIEWED or REVIEWED");
     }
     const existing = await db
-      .select({ id: assignmentSubmissions.id })
+      .select({ id: assignmentSubmissions.id, studentId: assignmentSubmissions.studentId })
       .from(assignmentSubmissions)
       .where(eq(assignmentSubmissions.id, submissionId))
       .limit(1);
     if (existing.length === 0) {
       throw new NotFoundError("Submission not found");
+    }
+    if (isMentorScopedReviewer(callerRoles)) {
+      const allowed = await isActiveMenteeOf(reviewerId, existing[0].studentId);
+      if (!allowed) {
+        throw new ForbiddenError("You can only review submissions from your active mentees.");
+      }
     }
 
     const nowIso = new Date().toISOString();

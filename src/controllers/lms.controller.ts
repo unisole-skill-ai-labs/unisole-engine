@@ -181,7 +181,14 @@ export const lmsController = {
   gradeSubmission: asyncHandler(async (req: CustomRequest, res: Response) => {
     const mentorUserId = req.user!.id;
     const submissionId = req.params.id;
-    const result = await lmsService.gradeSubmission(submissionId, mentorUserId, req.body);
+    const callerRoles = [
+      req.user?.role,
+      ...(Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : []),
+      ...(Array.isArray((req.user as any)?.metadata?.roles) ? (req.user as any).metadata.roles : []),
+    ]
+      .filter(Boolean)
+      .map((r) => String(r).toUpperCase());
+    const result = await lmsService.gradeSubmission(submissionId, mentorUserId, req.body, callerRoles);
     res.json(result);
   }),
 

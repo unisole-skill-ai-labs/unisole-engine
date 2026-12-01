@@ -37,11 +37,11 @@ export function parseActivityId(activityId: string): ParsedActivityId {
   return { kind: "any", rawId: decoded };
 }
 
+import { isFullAdminRoles, isMentorScopedReviewer } from "../utils/admin-roles";
+
 function getCallerScope(callerRoles: string[]) {
-  const isAdminOrManager = callerRoles.some((r) =>
-    ["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
-  );
-  const isMentorOnly = callerRoles.includes("MENTOR") && !isAdminOrManager;
+  const isAdminOrManager = isFullAdminRoles(callerRoles);
+  const isMentorOnly = isMentorScopedReviewer(callerRoles);
   return { isAdminOrManager, isMentorOnly };
 }
 
