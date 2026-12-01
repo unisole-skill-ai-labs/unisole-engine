@@ -89,8 +89,8 @@ export const modulesService = {
     return result;
   },
 
-  async detachLesson(moduleId: string, lessonId: string): Promise<void> {
-    await modulesRepository.detachLesson(moduleId, lessonId);
+  async detachLesson(moduleId: string, lessonId: string, force = false): Promise<void> {
+    await modulesRepository.detachLesson(moduleId, lessonId, force);
     appCache.invalidatePattern(/^pathway_hierarchy:/);
   },
 
