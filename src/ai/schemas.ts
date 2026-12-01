@@ -31,7 +31,12 @@ export const QuizDifficultySchema = z.enum(["easy", "medium", "hard"]);
 export const QuizQuestionSchema = z
   .object({
     id: safeText(1, 64),
-    question: safeText(5, 1000),
+    question: safeText(5, 1000).refine(
+      (q) =>
+        !/\b(following|above|below|this)\s+(python\s+)?(code|snippet|program)\b/i.test(q) ||
+        q.includes("`"),
+      "Questions referencing a code snippet must embed the actual code block in backticks inside `question`"
+    ),
     options: z
       .array(safeText(1, 500))
       .length(4)
