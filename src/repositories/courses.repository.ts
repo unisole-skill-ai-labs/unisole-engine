@@ -11,6 +11,7 @@ import {
   submissions,
 } from "../db/schema";
 import { ConflictError } from "../errors";
+import { notTestAccountSql } from "../utils/admin-roles";
 
 export const coursesRepository = {
   async list(): Promise<Course[]> {
@@ -25,7 +26,48 @@ export const coursesRepository = {
     try {
       const rows = await db.select().from(courses);
       const validRows = rows.filter((c) => !deprecatedCourseIds.has(c.id));
-      if (validRows.length > 0) return validRows;
+      if (validRows.length > 0) {
+        try {
+          const notTest = notTestAccountSql("u");
+          const statsRes = await db.execute<any>(sql`
+            SELECT
+              c.id::text AS course_id,
+              GREATEST(
+                c.updated_at,
+                COALESCE(MAX(m.updated_at), c.updated_at),
+                COALESCE(MAX(l.updated_at), c.updated_at)
+              ) AS latest_updated_at,
+              (
+                SELECT COUNT(DISTINCT e.user_id)::int
+                FROM enrollments e
+                JOIN users u ON u.id::text = e.user_id::text
+                WHERE e.status::text IN ('ACTIVE', 'COMPLETED')
+                  AND (e.item_id::text = c.id::text OR e.item_id::text = c.slug OR e.pathway_id::text = c.id::text)
+                  AND ${notTest}
+              ) AS enrolled_count
+            FROM courses c
+            LEFT JOIN course_modules cm ON cm.course_id::text = c.id::text
+            LEFT JOIN modules m ON m.id::text = cm.module_id::text
+            LEFT JOIN module_lessons ml ON ml.module_id::text = m.id::text
+            LEFT JOIN lessons l ON l.id::text = ml.lesson_id::text
+            GROUP BY c.id, c.slug, c.updated_at
+          `);
+          const statsMap = new Map<string, any>();
+          for (const r of statsRes.rows || []) {
+            statsMap.set(String(r.course_id), r);
+          }
+          return validRows.map((c: any) => {
+            const st = statsMap.get(String(c.id));
+            return {
+              ...c,
+              updatedAt: st?.latest_updated_at || c.updatedAt,
+              enrolledCount: Number(st?.enrolled_count ?? c.enrolledCount ?? 0),
+            };
+          });
+        } catch {
+          return validRows;
+        }
+      }
     } catch {}
 
     return [
