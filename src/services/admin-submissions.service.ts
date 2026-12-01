@@ -221,6 +221,34 @@ function buildActivityCatalogCte(
   `;
 }
 
+function extractReadableInstructions(raw: string | null | undefined): string {
+  const str = String(raw || "").trim();
+  if (!str) return "";
+  if (str.startsWith("{")) {
+    try {
+      const obj = JSON.parse(str);
+      if (obj && typeof obj === "object") {
+        const candidate =
+          obj.videoTest?.prompt ||
+          obj.project?.prompt ||
+          obj.subjectiveTest?.prompt ||
+          obj.contentMarkdown ||
+          obj.instructions ||
+          obj.description ||
+          "";
+        if (String(candidate).trim()) return String(candidate).trim();
+        if (obj.contentHtml) {
+          return String(obj.contentHtml).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+        }
+        return "";
+      }
+    } catch {
+      // fall through if not valid JSON
+    }
+  }
+  return str;
+}
+
 export const adminSubmissionsService = {
   async getActivities(options: {
     callerUserId: string;
@@ -982,7 +1010,7 @@ export const adminSubmissionsService = {
       assignment: {
         id: params.assignmentId,
         title: meta.title || "Deleted activity",
-        instructions: meta.instructions || "",
+        instructions: extractReadableInstructions(meta.instructions),
         courseTitle: meta.course_title || null,
         moduleTitle: meta.module_title || null,
       },
