@@ -1063,7 +1063,29 @@ export const lmsService = {
         [userId, pathwayId || null]
       );
       const row = res.rows[0] || {};
-      const completedLessonIds = Array.from(new Set((row.completed_ids || []) as string[]));
+      const completedSet = new Set<string>((row.completed_ids || []) as string[]);
+
+      // Also treat any submitted assignment (lesson_assignment_submissions) or non-DRAFT quiz/assignment (submissions) as completed
+      try {
+        const subDoneRes = await pool.query(
+          `SELECT assignment_id::text AS lid FROM lesson_assignment_submissions WHERE student_id::text = $1
+           UNION
+           SELECT COALESCE(NULLIF(lesson_id, ''), NULLIF(assignment_id, ''))::text AS lid
+           FROM submissions
+           WHERE user_id::text = $1
+             AND status::text <> 'DRAFT'
+             AND ($2::text IS NULL OR pathway_id::text = $2 OR pathway_id IS NULL)
+             AND COALESCE(NULLIF(lesson_id, ''), NULLIF(assignment_id, '')) IS NOT NULL`,
+          [userId, pathwayId || null]
+        );
+        for (const r of subDoneRes.rows || []) {
+          if (r.lid) completedSet.add(String(r.lid));
+        }
+      } catch {
+        // ignore if table absent in minimal test DB
+      }
+
+      const completedLessonIds = Array.from(completedSet);
 
       // Merge any in-memory progress for this user
       for (const key of Object.keys(inMemoryProgress)) {
@@ -1214,6 +1236,17 @@ export const lmsService = {
     const studentSubmissions = await this.getStudentSubmissions(userId);
     const progress = await this.getStudentProgress(userId);
 
+    let uploadSubmissions: any[] = [];
+    try {
+      const upRes = await pool.query(
+        `SELECT assignment_id::text AS assignment_id, review_status, updated_at, created_at
+         FROM lesson_assignment_submissions
+         WHERE student_id::text = $1`,
+        [userId]
+      );
+      uploadSubmissions = upRes.rows || [];
+    } catch {}
+
     const completedLessonIds = new Set(progress.completedLessonIds);
 
     const missedList: any[] = [];
@@ -1276,8 +1309,9 @@ export const lmsService = {
             const isLive = les.contentType === "LIVE" || les.id?.includes("_live");
             const isLecture = !isQuiz && !isAssignment && !isLive;
 
-            const existingSub = studentSubmissions.find((s) => s.lessonId === les.id);
-            const isDone = completedLessonIds.has(les.id) || !!existingSub;
+            const existingSub = studentSubmissions.find((s: any) => s.lessonId === les.id || s.assignmentId === les.id);
+            const existingUpload = uploadSubmissions.find((u) => u.assignment_id === les.id);
+            const isDone = completedLessonIds.has(les.id) || !!existingSub || !!existingUpload;
             const createdMs = les.createdAt ? new Date(les.createdAt).getTime() : 0;
             const isRecentlyCreated = createdMs > 0 && (nowMs - createdMs) <= NEW_ITEM_WINDOW_MS;
 
@@ -1311,7 +1345,11 @@ export const lmsService = {
 
             // If completed, add to completedList
             if (isDone) {
-              const subDate = existingSub?.createdAt ? new Date(existingSub.createdAt) : now;
+              const rawSubDate =
+                existingUpload?.updated_at ||
+                existingUpload?.created_at ||
+                existingSub?.createdAt;
+              const subDate = rawSubDate ? new Date(rawSubDate) : now;
               const day = String(subDate.getDate()).padStart(2, "0");
               const monthShort = subDate.toLocaleString("default", { month: "short" });
               const yr = String(subDate.getFullYear()).slice(-2);
@@ -1330,7 +1368,7 @@ export const lmsService = {
                 date: `${day} ${monthShort} ${yr} ${time}`,
                 statusText: isQuiz
                   ? `Marks: ${existingSub?.score !== null && existingSub?.score !== undefined ? existingSub.score : 10}/10`
-                  : existingSub?.status === "APPROVED"
+                  : existingUpload?.review_status === "REVIEWED" || existingSub?.status === "APPROVED"
                     ? "Evaluation Complete"
                     : "Completed",
               });
