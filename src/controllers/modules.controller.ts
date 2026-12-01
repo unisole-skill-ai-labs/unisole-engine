@@ -25,7 +25,8 @@ export const modulesController = {
     res.json({ ok: true, ...link });
   }),
   detachLesson: asyncHandler(async (req: Request, res: Response) => {
-    await modulesService.detachLesson(req.params.id, req.params.lessonId);
+    const force = req.query.force === "true" || req.query.force === "1";
+    await modulesService.detachLesson(req.params.id, req.params.lessonId, force);
     res.json({ ok: true });
   }),
   reorderLessons: asyncHandler(async (req: Request, res: Response) => {
