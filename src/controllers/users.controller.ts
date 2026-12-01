@@ -17,6 +17,7 @@ export const usersController = {
       assigned,
       status,
       passwordFilter,
+      hideTestAccounts,
       page,
       limit,
       paginated,
@@ -68,6 +69,7 @@ export const usersController = {
       assigned: assigned ? (String(assigned) as any) : undefined,
       status: status ? (String(status) as any) : undefined,
       passwordFilter: passwordFilter ? (String(passwordFilter) as any) : undefined,
+      hideTestAccounts: hideTestAccounts === "true" || hideTestAccounts === true,
       limit: limitNum,
       offset: offsetNum,
     });
