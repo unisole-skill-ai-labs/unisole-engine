@@ -23,6 +23,7 @@ import {
 } from "../db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { getCanonicalPathway, CANONICAL_GROUPS } from "../constants/canonical-catalog";
+import { canAccessSubmissionsRoles, isActiveMenteeOf, isFullAdminRoles, isMentorScopedReviewer } from "../utils/admin-roles";
 import { sanitizeAttachmentForClient } from "./assignment-attachment.service";
 import { sanitizeResourcesForClient } from "./lesson-resources.service";
 import { appCache } from "../utils/cache";
@@ -145,47 +146,73 @@ export function isVisibleToStudent(entity: { isActive?: boolean; deletedAt?: str
 
 export const lmsService = {
   /**
+   * Shared single source of truth for a student's ACTIVE enrollments.
+   * Used by Courses list, Dashboard summary, and pathway/lesson access checks.
+   */
+  async getActiveUserEnrollments(userId: string) {
+    return db
+      .select({
+        enrollmentId: enrollments.id,
+        itemType: enrollments.itemType,
+        itemId: enrollments.itemId,
+        pathwayId: enrollments.pathwayId,
+        enrolledAt: enrollments.enrolledAt,
+        expiresAt: enrollments.expiresAt,
+        status: enrollments.status,
+        pathway: pathways,
+        course: courses,
+      })
+      .from(enrollments)
+      .leftJoin(
+        pathways,
+        or(
+          sql`${enrollments.pathwayId}::text = ${pathways.id}::text`,
+          sql`${enrollments.itemId}::text = ${pathways.id}::text`,
+          sql`${enrollments.pathwayId}::text = ${pathways.slug}::text`,
+          sql`${enrollments.itemId}::text = ${pathways.slug}::text`
+        )
+      )
+      .leftJoin(
+        courses,
+        or(
+          sql`${enrollments.itemId}::text = ${courses.id}::text`,
+          sql`${enrollments.pathwayId}::text = ${courses.id}::text`,
+          sql`${enrollments.itemId}::text = ${courses.slug}::text`
+        )
+      )
+      .where(
+        and(
+          sql`${enrollments.userId}::text = ${userId}::text`,
+          eq(enrollments.status, "ACTIVE")
+        )
+      );
+  },
+
+  async hasActiveAccessToKeys(userId: string, candidateKeys: string[]) {
+    const keySet = new Set(candidateKeys.filter(Boolean).map(String));
+    if (keySet.has("cs-agentic") || keySet.has("course1")) {
+      keySet.add("cs-agentic");
+      keySet.add("course1");
+    }
+    const active = await this.getActiveUserEnrollments(userId);
+    return active.some(
+      (e) =>
+        (e.pathwayId && keySet.has(String(e.pathwayId))) ||
+        (e.itemId && keySet.has(String(e.itemId))) ||
+        (e.pathway?.id && keySet.has(String(e.pathway.id))) ||
+        (e.pathway?.slug && keySet.has(String(e.pathway.slug))) ||
+        (e.course?.id && keySet.has(String(e.course.id))) ||
+        (e.course?.slug && keySet.has(String(e.course.slug)))
+    );
+  },
+
+  /**
    * Get all pathways that the student has an ACTIVE enrollment in.
    */
   async getAccessiblePathways(userId: string) {
     let activeEnrollments: any[] = [];
     try {
-      activeEnrollments = await db
-        .select({
-          enrollmentId: enrollments.id,
-          itemType: enrollments.itemType,
-          itemId: enrollments.itemId,
-          pathwayId: enrollments.pathwayId,
-          enrolledAt: enrollments.enrolledAt,
-          expiresAt: enrollments.expiresAt,
-          status: enrollments.status,
-          pathway: pathways,
-          course: courses,
-        })
-        .from(enrollments)
-        .leftJoin(
-          pathways,
-          or(
-            sql`${enrollments.pathwayId}::text = ${pathways.id}::text`,
-            sql`${enrollments.itemId}::text = ${pathways.id}::text`,
-            sql`${enrollments.pathwayId}::text = ${pathways.slug}::text`,
-            sql`${enrollments.itemId}::text = ${pathways.slug}::text`
-          )
-        )
-        .leftJoin(
-          courses,
-          or(
-            sql`${enrollments.itemId}::text = ${courses.id}::text`,
-            sql`${enrollments.pathwayId}::text = ${courses.id}::text`,
-            sql`${enrollments.itemId}::text = ${courses.slug}::text`
-          )
-        )
-        .where(
-          and(
-            sql`${enrollments.userId}::text = ${userId}::text`,
-            eq(enrollments.status, "ACTIVE")
-          )
-        );
+      activeEnrollments = await this.getActiveUserEnrollments(userId);
     } catch (dbErr) {
       console.warn("[LMSService] DB offline or query issue in getAccessiblePathways, using fallback enrollments:", dbErr);
     }
@@ -402,33 +429,19 @@ export const lmsService = {
     }
 
     if (!isAdmin) {
-      let activeEnrollment: any[] = [];
+      let hasAccess = false;
       try {
-        activeEnrollment = await db
-          .select()
-          .from(enrollments)
-          .where(
-            and(
-              sql`${enrollments.userId}::text = ${userId}::text`,
-              eq(enrollments.status, "ACTIVE"),
-              or(
-                sql`${enrollments.pathwayId}::text = ${canonicalPathwayId}::text`,
-                sql`${enrollments.itemId}::text = ${canonicalPathwayId}::text`,
-                sql`${enrollments.pathwayId}::text = ${pathway.id}::text`,
-                sql`${enrollments.itemId}::text = ${pathway.id}::text`,
-                sql`${enrollments.pathwayId}::text = ${pathway.slug}::text`,
-                sql`${enrollments.itemId}::text = ${pathway.slug}::text`,
-                sql`${enrollments.pathwayId}::text = 'course1'`,
-                sql`${enrollments.itemId}::text = 'course1'`
-              )
-            )
-          )
-          .limit(1);
+        hasAccess = await this.hasActiveAccessToKeys(userId, [
+          canonicalPathwayId,
+          pathway.id,
+          pathway.slug,
+        ]);
       } catch {
         // Fallback for offline mode: permit flagship courses
+        hasAccess = true;
       }
 
-      if (activeEnrollment.length === 0) {
+      if (!hasAccess) {
         throw new ForbiddenError("You're not enrolled in this course");
       }
     }
@@ -915,22 +928,8 @@ export const lmsService = {
         throw new ForbiddenError("You do not have access to this lesson. Please enroll in the relevant pathway.");
       }
 
-      const userEnrollments = await db
-        .select()
-        .from(enrollments)
-        .where(
-          and(
-            sql`${enrollments.userId}::text = ${userId}::text`,
-            eq(enrollments.status, "ACTIVE"),
-            or(
-              inArray(enrollments.pathwayId, pathwayIds),
-              inArray(enrollments.itemId, pathwayIds)
-            )
-          )
-        )
-        .limit(1);
-
-      if (userEnrollments.length === 0) {
+      const hasAccess = await this.hasActiveAccessToKeys(userId, pathwayIds);
+      if (!hasAccess) {
         throw new ForbiddenError("You do not have access to this lesson. Please enroll in the relevant pathway.");
       }
 
@@ -1064,7 +1063,29 @@ export const lmsService = {
         [userId, pathwayId || null]
       );
       const row = res.rows[0] || {};
-      const completedLessonIds = Array.from(new Set((row.completed_ids || []) as string[]));
+      const completedSet = new Set<string>((row.completed_ids || []) as string[]);
+
+      // Also treat any submitted assignment (lesson_assignment_submissions) or non-DRAFT quiz/assignment (submissions) as completed
+      try {
+        const subDoneRes = await pool.query(
+          `SELECT assignment_id::text AS lid FROM lesson_assignment_submissions WHERE student_id::text = $1
+           UNION
+           SELECT COALESCE(NULLIF(lesson_id, ''), NULLIF(assignment_id, ''))::text AS lid
+           FROM submissions
+           WHERE user_id::text = $1
+             AND status::text <> 'DRAFT'
+             AND ($2::text IS NULL OR pathway_id::text = $2 OR pathway_id IS NULL)
+             AND COALESCE(NULLIF(lesson_id, ''), NULLIF(assignment_id, '')) IS NOT NULL`,
+          [userId, pathwayId || null]
+        );
+        for (const r of subDoneRes.rows || []) {
+          if (r.lid) completedSet.add(String(r.lid));
+        }
+      } catch {
+        // ignore if table absent in minimal test DB
+      }
+
+      const completedLessonIds = Array.from(completedSet);
 
       // Merge any in-memory progress for this user
       for (const key of Object.keys(inMemoryProgress)) {
@@ -1215,6 +1236,17 @@ export const lmsService = {
     const studentSubmissions = await this.getStudentSubmissions(userId);
     const progress = await this.getStudentProgress(userId);
 
+    let uploadSubmissions: any[] = [];
+    try {
+      const upRes = await pool.query(
+        `SELECT assignment_id::text AS assignment_id, review_status, updated_at, created_at
+         FROM lesson_assignment_submissions
+         WHERE student_id::text = $1`,
+        [userId]
+      );
+      uploadSubmissions = upRes.rows || [];
+    } catch {}
+
     const completedLessonIds = new Set(progress.completedLessonIds);
 
     const missedList: any[] = [];
@@ -1232,6 +1264,7 @@ export const lmsService = {
 
     let primaryCourseTitle = "AI Agent Engineering: From Fundamentals to Production";
     let primaryPathwayId = "cs-agentic";
+    const seenLessonIds = new Set<string>();
 
     for (const enr of accessible) {
       const pathwayId = enr.pathway?.id || enr.pathway?.slug;
@@ -1255,8 +1288,6 @@ export const lmsService = {
         primaryPathwayId = pathwayId;
       }
 
-      const seenLessonIds = new Set<string>();
-
       for (const crs of coursesList) {
         const mods = crs.modules || [];
         mods.forEach((mod: any, mIdx: number) => {
@@ -1268,6 +1299,21 @@ export const lmsService = {
             if (seenLessonIds.has(les.id)) return;
             seenLessonIds.add(les.id);
 
+            let parsedContent: any = null;
+            try {
+              if (typeof les.content === "string" && les.content.startsWith("{")) {
+                parsedContent = JSON.parse(les.content);
+              }
+            } catch {}
+            const isFolder =
+              les.contentType === "FOLDER" ||
+              les.category === "FOLDER" ||
+              les.type === "folder" ||
+              parsedContent?.type === "FOLDER" ||
+              parsedContent?.category === "FOLDER" ||
+              parsedContent?.curriculumMode === "FOLDER";
+            if (isFolder) return;
+
             const isQuiz = les.contentType === "QUIZ" || les.id?.includes("_quiz");
             const isAssignment =
               les.contentType === "ASSIGNMENT" ||
@@ -1277,8 +1323,9 @@ export const lmsService = {
             const isLive = les.contentType === "LIVE" || les.id?.includes("_live");
             const isLecture = !isQuiz && !isAssignment && !isLive;
 
-            const existingSub = studentSubmissions.find((s) => s.lessonId === les.id);
-            const isDone = completedLessonIds.has(les.id) || !!existingSub;
+            const existingSub = studentSubmissions.find((s: any) => s.lessonId === les.id || s.assignmentId === les.id);
+            const existingUpload = uploadSubmissions.find((u) => u.assignment_id === les.id);
+            const isDone = completedLessonIds.has(les.id) || !!existingSub || !!existingUpload;
             const createdMs = les.createdAt ? new Date(les.createdAt).getTime() : 0;
             const isRecentlyCreated = createdMs > 0 && (nowMs - createdMs) <= NEW_ITEM_WINDOW_MS;
 
@@ -1312,7 +1359,11 @@ export const lmsService = {
 
             // If completed, add to completedList
             if (isDone) {
-              const subDate = existingSub?.createdAt ? new Date(existingSub.createdAt) : now;
+              const rawSubDate =
+                existingUpload?.updated_at ||
+                existingUpload?.created_at ||
+                existingSub?.createdAt;
+              const subDate = rawSubDate ? new Date(rawSubDate) : now;
               const day = String(subDate.getDate()).padStart(2, "0");
               const monthShort = subDate.toLocaleString("default", { month: "short" });
               const yr = String(subDate.getFullYear()).slice(-2);
@@ -1331,7 +1382,7 @@ export const lmsService = {
                 date: `${day} ${monthShort} ${yr} ${time}`,
                 statusText: isQuiz
                   ? `Marks: ${existingSub?.score !== null && existingSub?.score !== undefined ? existingSub.score : 10}/10`
-                  : existingSub?.status === "APPROVED"
+                  : existingUpload?.review_status === "REVIEWED" || existingSub?.status === "APPROVED"
                     ? "Evaluation Complete"
                     : "Completed",
               });
@@ -1502,10 +1553,7 @@ export const lmsService = {
   async getDashboardSummary(userId: string, userRoles: string[], pathwayId: string = "cs-agentic") {
     let effectivePathwayId = pathwayId;
     try {
-      const userEnrs = await db
-        .select({ pathwayId: enrollments.pathwayId, itemId: enrollments.itemId })
-        .from(enrollments)
-        .where(and(eq(enrollments.userId, userId), eq(enrollments.status, "ACTIVE")));
+      const userEnrs = await this.getActiveUserEnrollments(userId);
       const enrolledIds = userEnrs.map((e) => e.pathwayId || e.itemId).filter(Boolean);
       if (enrolledIds.length > 0 && !enrolledIds.includes(effectivePathwayId)) {
         effectivePathwayId = enrolledIds[0] as string;
@@ -2561,10 +2609,11 @@ export const lmsService = {
     const limit = Math.min(100, Math.max(1, Number(options.limit) || 20));
     const offset = (page - 1) * limit;
 
-    const isAdminOrManager = callerRoles.some((r) =>
-      ["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
-    );
-    const isMentorOnly = callerRoles.includes("MENTOR") && !isAdminOrManager;
+    const isAdminOrManager = isFullAdminRoles(callerRoles);
+    const isMentorOnly = isMentorScopedReviewer(callerRoles);
+    if (!canAccessSubmissionsRoles(callerRoles)) {
+      throw new ForbiddenError("You do not have permission to view submissions.");
+    }
 
     const whereClauses: any[] = [];
 
@@ -2877,11 +2926,37 @@ export const lmsService = {
     };
   },
 
-  async gradeSubmission(submissionId: string, mentorUserId: string, data: {
-    score: number;
-    mentorFeedback?: string;
-    status?: string;
-  }) {
+  async gradeSubmission(
+    submissionId: string,
+    mentorUserId: string,
+    data: {
+      score: number;
+      mentorFeedback?: string;
+      status?: string;
+    },
+    callerRoles: string[] = []
+  ) {
+    if (!canAccessSubmissionsRoles(callerRoles)) {
+      throw new ForbiddenError("You do not have permission to review or grade submissions.");
+    }
+
+    const existingRows = await db
+      .select({ id: submissions.id, userId: submissions.userId })
+      .from(submissions)
+      .where(eq(submissions.id, submissionId))
+      .limit(1);
+
+    if (existingRows.length === 0) {
+      throw new NotFoundError("Submission not found");
+    }
+
+    if (isMentorScopedReviewer(callerRoles)) {
+      const allowed = await isActiveMenteeOf(mentorUserId, existingRows[0].userId);
+      if (!allowed) {
+        throw new ForbiddenError("You can only review submissions from your active mentees.");
+      }
+    }
+
     const updatePayload: any = {
       score: data.score,
       mentorFeedback: data.mentorFeedback || "Good effort. Review the suggestions for optimization.",

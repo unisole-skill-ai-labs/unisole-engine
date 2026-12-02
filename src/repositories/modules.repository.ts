@@ -174,24 +174,30 @@ export const modulesRepository = {
     });
   },
 
-  async detachLesson(moduleId: string, lessonId: string): Promise<void> {
+  async detachLesson(moduleId: string, lessonId: string, force = false): Promise<void> {
     let shouldDeleteVideoBlobs = false;
     await db.transaction(async (tx) => {
       await lockModuleTx(tx, moduleId);
 
-      // 1. Guard against deleting lesson with student progress or submissions
-      const progress = await tx
-        .select({ id: lessonProgress.id })
-        .from(lessonProgress)
-        .where(eq(lessonProgress.lessonId, lessonId))
-        .limit(1);
-      const subs = await tx
-        .select({ id: submissions.id })
-        .from(submissions)
-        .where(eq(submissions.lessonId, lessonId))
-        .limit(1);
-      if (progress.length > 0 || subs.length > 0) {
-        throw new ConflictError("This lesson has student activity and cannot be deleted.");
+      // 1. Guard against deleting lesson with student progress or submissions unless force=true
+      if (!force) {
+        const progress = await tx
+          .select({ id: lessonProgress.id })
+          .from(lessonProgress)
+          .where(eq(lessonProgress.lessonId, lessonId))
+          .limit(1);
+        const subs = await tx
+          .select({ id: submissions.id })
+          .from(submissions)
+          .where(eq(submissions.lessonId, lessonId))
+          .limit(1);
+        const assignSubs = await tx.execute(
+          sql`SELECT 1 FROM lesson_assignment_submissions WHERE assignment_id = ${lessonId} LIMIT 1`
+        );
+        const hasAssignSubs = (assignSubs?.rows?.length || 0) > 0;
+        if (progress.length > 0 || subs.length > 0 || hasAssignSubs) {
+          throw new ConflictError("This content has student submissions or progress. Confirm to force delete.");
+        }
       }
 
       // 2. Remove module-lesson relationship and renumber remaining items atomically
@@ -207,6 +213,13 @@ export const modulesRepository = {
         .where(eq(moduleLessons.lessonId, lessonId))
         .limit(1);
       if (otherLinks.length === 0) {
+        if (force) {
+          await tx.delete(lessonProgress).where(eq(lessonProgress.lessonId, lessonId));
+          await tx.delete(submissions).where(eq(submissions.lessonId, lessonId));
+          await tx.execute(
+            sql`DELETE FROM lesson_assignment_submissions WHERE assignment_id = ${lessonId}`
+          );
+        }
         const deletedRows = await tx
           .delete(lessons)
           .where(eq(lessons.id, lessonId))

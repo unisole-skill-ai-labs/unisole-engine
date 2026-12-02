@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
+import { pool } from "../db";
 
 export interface CustomRequest extends Request {
   user?: {
@@ -18,11 +19,11 @@ const JWT_SECRET = process.env.JWT_SECRET || "unisole-secret-key";
 const JWT_REFRESH_SECRET =
   process.env.JWT_REFRESH_SECRET || "unisole-refresh-secret-key";
 
-export function authMiddleware(
+export async function authMiddleware(
   req: CustomRequest,
   res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({ error: "Unauthorized: Missing or invalid token" });
@@ -36,6 +37,7 @@ export function authMiddleware(
       phone: string;
       role: string;
       scope?: string;
+      iat?: number;
       roles?: string[];
       metadata?: any;
       name?: string;
@@ -47,6 +49,24 @@ export function authMiddleware(
     if (decoded.scope === "video:upload" || decoded.scope === "video:play") {
       res.status(401).json({ error: "Unauthorized: Scoped video token cannot access general API" });
       return;
+    }
+    if (decoded.id) {
+      const checkRes = await pool.query(
+        `SELECT is_active, password_updated_at FROM users WHERE id = $1 LIMIT 1`,
+        [decoded.id]
+      );
+      const row = checkRes.rows[0];
+      if (!row || row.is_active === false) {
+        res.status(401).json({ error: "Unauthorized: Account is inactive or not found" });
+        return;
+      }
+      if (row.password_updated_at && decoded.iat) {
+        const updatedSec = Math.floor(new Date(row.password_updated_at).getTime() / 1000);
+        if (decoded.iat < updatedSec) {
+          res.status(401).json({ error: "Unauthorized: Session expired due to password change" });
+          return;
+        }
+      }
     }
     req.user = decoded;
     next();

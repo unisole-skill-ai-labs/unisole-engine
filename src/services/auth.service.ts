@@ -4,14 +4,25 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { db, pool } from "../db";
 import { users, User, colleges, branches } from "../db/schema";
-import { HttpError, ValidationError, NotFoundError, UnauthorizedError } from "../errors";
+import { HttpError, ValidationError, NotFoundError, UnauthorizedError, ForbiddenError } from "../errors";
 import { usersRepository } from "../repositories/users.repository";
 import { leadsRepository } from "../repositories/leads.repository";
 import { collegesRepository } from "../repositories/colleges.repository";
 import { branchesRepository } from "../repositories/branches.repository";
 import { otpService } from "./otp.service";
+import {
+  isPasswordLoginEnabled,
+  verifyPasswordConstantTime,
+  hashPassword,
+  validatePasswordPolicy,
+  logAuthAudit,
+} from "./password.service";
 import { JWT_SECRET, JWT_REFRESH_SECRET } from "../middleware/auth";
 import { toTitleCase, normalizePhone } from "../helpers/formatters";
+
+const LOCKOUT_MAX_FAILURES = 5;
+const LOCKOUT_MINUTES = 15;
+const unknownPhoneFailures = new Map<string, { count: number; lockedUntil: number | null }>();
 
 function generateTokens(user: {
   id: string;
@@ -184,10 +195,14 @@ export const authService = {
       throw new ValidationError("Please provide a valid 10-digit mobile number");
     }
 
-    const existingUser = await usersRepository.getByPhone(normalizedPhone);
     const otpChannel = channel === "WHATSAPP" ? ("WHATSAPP" as const) : ("SMS" as const);
     const result = await otpService.sendOtp(normalizedPhone, otpChannel);
 
+    if (!result.success) {
+      return result;
+    }
+
+    const existingUser = await usersRepository.getByPhone(normalizedPhone);
     return {
       ...result,
       exists: !!existingUser,
@@ -527,14 +542,22 @@ export const authService = {
     try {
       const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as {
         id: string;
+        iat?: number;
       };
       const user = await usersRepository.getById(decoded.id);
-      if (!user) {
-        throw new UnauthorizedError("User no longer exists");
+      if (!user || user.isActive === false) {
+        throw new UnauthorizedError("Account is inactive or no longer exists");
+      }
+      if (user.passwordUpdatedAt && decoded.iat) {
+        const updatedSec = Math.floor(new Date(user.passwordUpdatedAt).getTime() / 1000);
+        if (decoded.iat < updatedSec) {
+          throw new UnauthorizedError("Session expired due to password change. Please log in again.");
+        }
       }
 
       const tokens = generateTokens(user);
-      return { ...tokens, user };
+      const { password: _p, ...safeUser } = user;
+      return { ...tokens, user: safeUser };
     } catch {
       throw new UnauthorizedError("Invalid or expired refresh token");
     }
@@ -552,6 +575,7 @@ export const authService = {
         const { password: _p, ...safeUser } = user;
         return {
           ...safeUser,
+          hasPassword: Boolean(user.password),
           token: tokens.token,
           accessToken: tokens.accessToken,
         };
@@ -657,6 +681,217 @@ export const authService = {
     return {
       ...tokens,
       user,
+    };
+  },
+
+  getMethods() {
+    return {
+      otpEnabled: true,
+      passwordLoginEnabled: isPasswordLoginEnabled(),
+      passwordNoForcedChange: true,
+    };
+  },
+
+  async passwordLogin(
+    body: { phone?: string; password?: string },
+    ip?: string
+  ) {
+    if (!isPasswordLoginEnabled()) {
+      throw new HttpError(
+        503,
+        "Password login is currently disabled.",
+        undefined,
+        "PASSWORD_LOGIN_DISABLED"
+      );
+    }
+
+    const { phone, password } = body;
+    if (!phone || typeof phone !== "string" || !password || typeof password !== "string") {
+      throw new ValidationError("Phone number and password are required");
+    }
+
+    const normalizedPhone = normalizePhone(phone);
+    if (!normalizedPhone) {
+      throw new ValidationError("Please provide a valid 10-digit mobile number");
+    }
+
+    const clean10Digit = normalizedPhone.slice(-10);
+    let user = await usersRepository.getByPhone(normalizedPhone);
+    if (!user) {
+      user = await usersRepository.getByPhone(clean10Digit);
+    }
+
+    const isEligibleStudent = Boolean(
+      user && user.role === "STUDENT" && user.isActive !== false && user.password
+    );
+
+    if (!isEligibleStudent || !user) {
+      const state = unknownPhoneFailures.get(clean10Digit);
+      if (state?.lockedUntil && state.lockedUntil > Date.now()) {
+        await verifyPasswordConstantTime(password, null);
+        const mins = Math.max(1, Math.ceil((state.lockedUntil - Date.now()) / 60000));
+        throw new HttpError(
+          429,
+          `Too many attempts. Try again in ${mins} minutes.`,
+          { retryAfterMinutes: mins },
+          "ACCOUNT_LOCKED"
+        );
+      }
+
+      await verifyPasswordConstantTime(password, null);
+      const nextCount = (state?.count || 0) + 1;
+      if (nextCount >= LOCKOUT_MAX_FAILURES) {
+        unknownPhoneFailures.set(clean10Digit, {
+          count: nextCount,
+          lockedUntil: Date.now() + LOCKOUT_MINUTES * 60 * 1000,
+        });
+      } else {
+        unknownPhoneFailures.set(clean10Digit, { count: nextCount, lockedUntil: null });
+      }
+      throw new UnauthorizedError("Invalid phone number or password");
+    }
+
+    // Real active STUDENT with a password
+    if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
+      await verifyPasswordConstantTime(password, null);
+      const mins = Math.max(
+        1,
+        Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 60000)
+      );
+      throw new HttpError(
+        429,
+        `Too many attempts. Try again in ${mins} minutes.`,
+        { retryAfterMinutes: mins },
+        "ACCOUNT_LOCKED"
+      );
+    }
+
+    const isMatch = await verifyPasswordConstantTime(password, user.password);
+    if (!isMatch) {
+      const nextCount = (user.failedLoginCount || 0) + 1;
+      const shouldLock = nextCount >= LOCKOUT_MAX_FAILURES;
+      const lockedUntil = shouldLock
+        ? new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000).toISOString()
+        : null;
+      await db
+        .update(users)
+        .set({
+          failedLoginCount: nextCount,
+          lockedUntil,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(users.id, user.id));
+
+      if (shouldLock) {
+        await logAuthAudit({
+          actorUserId: user.id,
+          targetUserId: user.id,
+          action: "PASSWORD_LOGIN_LOCKED",
+          ip,
+        });
+      }
+      throw new UnauthorizedError("Invalid phone number or password");
+    }
+
+    // Correct password verified — now check temporary password expiry
+    if (user.passwordExpiresAt && new Date(user.passwordExpiresAt).getTime() <= Date.now()) {
+      throw new UnauthorizedError(
+        "Your temporary password has expired. Please ask your admin for a new one.",
+        undefined,
+        "TEMP_PASSWORD_EXPIRED"
+      );
+    }
+
+    // Reset lockout & counter on success
+    if (user.failedLoginCount > 0 || user.lockedUntil) {
+      await db
+        .update(users)
+        .set({
+          failedLoginCount: 0,
+          lockedUntil: null,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(users.id, user.id));
+    }
+
+    await logAuthAudit({
+      actorUserId: user.id,
+      targetUserId: user.id,
+      action: "PASSWORD_LOGIN_SUCCESS",
+      ip,
+    });
+
+    const tokens = generateTokens(user);
+    const { password: _p, ...safeUser } = user;
+    return {
+      ...tokens,
+      user: { ...safeUser, hasPassword: Boolean(user.password) },
+      mustChangePassword: Boolean(user.mustChangePassword),
+    };
+  },
+
+  async changePassword(
+    userId: string,
+    body: { currentPassword?: string; newPassword?: string },
+    ip?: string
+  ) {
+    const user = await usersRepository.getById(userId);
+    if (!user || user.isActive === false) {
+      throw new UnauthorizedError("Account is inactive or not found");
+    }
+
+    if (!user.password) {
+      throw new ForbiddenError(
+        "Password login is not enabled for your account. Please ask an admin to set a temporary password."
+      );
+    }
+
+    if (!user.mustChangePassword) {
+      if (!body.currentPassword || typeof body.currentPassword !== "string") {
+        throw new ValidationError("Current password is required");
+      }
+      const isCurrentValid = await verifyPasswordConstantTime(body.currentPassword, user.password);
+      if (!isCurrentValid) {
+        throw new UnauthorizedError("Current password is incorrect");
+      }
+    }
+
+    const validNew = validatePasswordPolicy(body.newPassword, {
+      phone: user.phone,
+      name: user.name,
+    });
+    const newHash = await hashPassword(validNew);
+    const nowIso = new Date().toISOString();
+
+    const updatedRows = await db
+      .update(users)
+      .set({
+        password: newHash,
+        mustChangePassword: false,
+        passwordExpiresAt: null,
+        passwordUpdatedAt: nowIso,
+        failedLoginCount: 0,
+        lockedUntil: null,
+        updatedAt: nowIso,
+      })
+      .where(eq(users.id, user.id))
+      .returning();
+
+    const updatedUser = updatedRows[0] || user;
+
+    await logAuthAudit({
+      actorUserId: user.id,
+      targetUserId: user.id,
+      action: "STUDENT_CHANGE_PASSWORD",
+      ip,
+    });
+
+    const tokens = generateTokens(updatedUser);
+    const { password: _p, ...safeUser } = updatedUser;
+    return {
+      ...tokens,
+      user: { ...safeUser, hasPassword: true },
+      mustChangePassword: false,
     };
   },
 };

@@ -1175,8 +1175,182 @@ export async function initializeDatabase() {
         ON "public"."lesson_assignment_submissions" ("student_id");
       CREATE INDEX IF NOT EXISTS "idx_lesson_assignment_submissions_status"
         ON "public"."lesson_assignment_submissions" ("review_status");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_assignment_submissions_assignment_status_updated"
+        ON "public"."lesson_assignment_submissions" ("assignment_id", "review_status", "updated_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_submissions_status_created"
+        ON "public"."submissions" ("status", "created_at" DESC);
       ALTER TABLE "public"."lesson_assignment_submissions"
         ADD COLUMN IF NOT EXISTS "links" jsonb DEFAULT '[]'::jsonb NOT NULL;
+    `);
+
+    // 18c. Lesson Transcripts & AI Generations (idempotent, additive)
+    await execSqlSafe("lesson_transcripts_and_ai_generations", `
+      CREATE TABLE IF NOT EXISTS "public"."lesson_transcripts" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL REFERENCES "public"."lessons"("id") ON DELETE CASCADE,
+        "version" integer NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "source_format" varchar(16) NOT NULL,
+        "language" varchar(16) DEFAULT 'en' NOT NULL,
+        "raw_text" text NOT NULL,
+        "normalized_text" text NOT NULL,
+        "segments" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "content_hash" varchar(64) NOT NULL,
+        "token_estimate" integer NOT NULL,
+        "word_count" integer DEFAULT 0 NOT NULL,
+        "processed_chunks" jsonb,
+        "processing_status" varchar(24) DEFAULT 'PENDING' NOT NULL,
+        "processing_error" text,
+        "processed_at" timestamptz,
+        "created_by" varchar(64),
+        "created_at" timestamptz DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_lesson_transcripts_lesson_version" UNIQUE ("lesson_id", "version")
+      );
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processed_chunks" jsonb;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processing_status" varchar(24) DEFAULT 'PENDING' NOT NULL;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processing_error" text;
+      ALTER TABLE "public"."lesson_transcripts" ADD COLUMN IF NOT EXISTS "processed_at" timestamptz;
+      CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_lesson"
+        ON "public"."lesson_transcripts" ("lesson_id");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_transcripts_hash"
+        ON "public"."lesson_transcripts" ("content_hash");
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_lesson_transcripts_active_per_lesson"
+        ON "public"."lesson_transcripts" ("lesson_id")
+        WHERE "is_active" = true;
+
+      CREATE TABLE IF NOT EXISTS "public"."lesson_ai_generations" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL REFERENCES "public"."lessons"("id") ON DELETE CASCADE,
+        "transcript_id" varchar(64) NOT NULL REFERENCES "public"."lesson_transcripts"("id") ON DELETE CASCADE,
+        "content_hash" varchar(64) NOT NULL,
+        "generation_type" varchar(32) NOT NULL,
+        "status" varchar(24) DEFAULT 'QUEUED' NOT NULL,
+        "provider" varchar(32),
+        "model" varchar(100),
+        "prompt_version" varchar(32) NOT NULL,
+        "params" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "params_hash" varchar(64) NOT NULL,
+        "output_json" jsonb,
+        "edited_json" jsonb,
+        "token_usage" jsonb,
+        "error_message" text,
+        "published_lesson_id" varchar(50),
+        "created_by" varchar(64),
+        "created_at" timestamptz DEFAULT now() NOT NULL,
+        "updated_at" timestamptz DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_lesson"
+        ON "public"."lesson_ai_generations" ("lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_cache"
+        ON "public"."lesson_ai_generations" ("content_hash", "generation_type", "prompt_version", "model", "params_hash");
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_created_at"
+        ON "public"."lesson_ai_generations" ("created_at");
+
+      ALTER TABLE "public"."lesson_ai_generations"
+        ADD COLUMN IF NOT EXISTS "allow_student_download" boolean DEFAULT false NOT NULL,
+        ADD COLUMN IF NOT EXISTS "published_by" varchar(64),
+        ADD COLUMN IF NOT EXISTS "published_at" timestamptz,
+        ADD COLUMN IF NOT EXISTS "updated_by" varchar(64),
+        ADD COLUMN IF NOT EXISTS "deleted_at" timestamptz;
+
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_gen_published"
+        ON "public"."lesson_ai_generations" ("lesson_id", "generation_type", "status")
+        WHERE "status" = 'PUBLISHED' AND "deleted_at" IS NULL;
+
+      CREATE TABLE IF NOT EXISTS "public"."lesson_ai_audit_logs" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "lesson_id" varchar(50) NOT NULL,
+        "generation_id" varchar(64),
+        "generation_type" varchar(32) NOT NULL,
+        "action" varchar(24) NOT NULL,
+        "actor_id" varchar(64),
+        "metadata" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "created_at" timestamptz DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_audit_lesson"
+        ON "public"."lesson_ai_audit_logs" ("lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_lesson_ai_audit_gen"
+        ON "public"."lesson_ai_audit_logs" ("generation_id");
+    `);
+
+    // 18a. Live Class Attendance Sessions & Records
+    await execSqlSafe("live_attendance_tables", `
+      CREATE TABLE IF NOT EXISTS "public"."live_attendance_sessions" (
+        "id" varchar(50) PRIMARY KEY,
+        "pathway_id" varchar(50) NOT NULL,
+        "title" varchar(255) NOT NULL,
+        "meeting_code" varchar(120),
+        "session_date" timestamp with time zone NOT NULL,
+        "duration_seconds" integer DEFAULT 0 NOT NULL,
+        "source_file_name" varchar(255),
+        "source_format" varchar(20) DEFAULT 'CSV' NOT NULL,
+        "total_participants_raw" integer DEFAULT 0 NOT NULL,
+        "matched_count" integer DEFAULT 0 NOT NULL,
+        "unmatched_count" integer DEFAULT 0 NOT NULL,
+        "uploaded_by" varchar(50),
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_sessions_pathway"
+        ON "public"."live_attendance_sessions" ("pathway_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_sessions_date"
+        ON "public"."live_attendance_sessions" ("session_date" DESC);
+
+      CREATE TABLE IF NOT EXISTS "public"."live_attendance_records" (
+        "id" varchar(50) PRIMARY KEY,
+        "session_id" varchar(50) NOT NULL REFERENCES "public"."live_attendance_sessions" ("id") ON DELETE CASCADE,
+        "pathway_id" varchar(50) NOT NULL,
+        "student_id" varchar(50) NOT NULL REFERENCES "public"."users" ("id") ON DELETE CASCADE,
+        "raw_name" varchar(255),
+        "cleaned_name" varchar(255),
+        "status" varchar(20) DEFAULT 'PRESENT' NOT NULL,
+        "first_seen_at" varchar(64),
+        "attended_duration_seconds" integer DEFAULT 0 NOT NULL,
+        "attended_percentage" integer DEFAULT 0 NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_live_attendance_session_student"
+        ON "public"."live_attendance_records" ("session_id", "student_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_records_student"
+        ON "public"."live_attendance_records" ("student_id");
+      CREATE INDEX IF NOT EXISTS "idx_live_attendance_records_pathway"
+        ON "public"."live_attendance_records" ("pathway_id");
+
+      CREATE TABLE IF NOT EXISTS "public"."smartboard_notes" (
+        "id" varchar(64) PRIMARY KEY,
+        "student_id" varchar(50) NOT NULL REFERENCES "public"."users" ("id") ON DELETE CASCADE,
+        "topic_id" varchar(120),
+        "title" varchar(255) NOT NULL,
+        "subject" varchar(120),
+        "diagram_spec" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "steps" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "tip" text,
+        "summary" text,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_smartboard_notes_student"
+        ON "public"."smartboard_notes" ("student_id");
+
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "must_change_password" boolean DEFAULT false NOT NULL;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "password_updated_at" timestamp with time zone;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "failed_login_count" integer DEFAULT 0 NOT NULL;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "locked_until" timestamp with time zone;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "password_expires_at" timestamp with time zone;
+
+      CREATE TABLE IF NOT EXISTS "public"."auth_audit_logs" (
+        "id" varchar(64) PRIMARY KEY,
+        "actor_user_id" varchar(50),
+        "target_user_id" varchar(50),
+        "action" varchar(64) NOT NULL,
+        "ip" varchar(64),
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_auth_audit_target"
+        ON "public"."auth_audit_logs" ("target_user_id");
+      CREATE INDEX IF NOT EXISTS "idx_auth_audit_created"
+        ON "public"."auth_audit_logs" ("created_at");
     `);
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {

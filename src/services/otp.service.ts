@@ -24,6 +24,7 @@ export const otpService = {
     channel: "SMS" | "WHATSAPP" = "SMS"
   ): Promise<{
     success: boolean;
+    code?: string;
     message: string;
     dummyOtp?: string;
     provider?: string;
@@ -54,7 +55,7 @@ export const otpService = {
     await otpRepository.invalidateAllPending(phone);
 
     // Store real OTP directly in PostgreSQL database table
-    await otpRepository.create({
+    const created = await otpRepository.create({
       phone,
       otp,
       channel,
@@ -71,11 +72,22 @@ export const otpService = {
       channel,
     });
 
+    if (!deliveryResult.success) {
+      await otpRepository.markFailed(created.id);
+      console.error(
+        `[OTP] Delivery failed for phone=***${phone.slice(-4)} channel=${channel} provider=${deliveryResult.provider || "unknown"} error=${deliveryResult.error || "unknown"}`
+      );
+      return {
+        success: false,
+        code: "OTP_DELIVERY_FAILED",
+        message:
+          "We could not send the code right now. Try SMS or password login, or contact support.",
+      };
+    }
+
     return {
-      success: deliveryResult.success,
-      message: deliveryResult.success
-        ? `Verification code dispatched to ${phone}`
-        : `Failed to dispatch code: ${deliveryResult.error}`,
+      success: true,
+      message: `Verification code dispatched to ${phone}`,
       dummyOtp: isMock ? otp : undefined,
       provider: deliveryResult.provider,
     };
