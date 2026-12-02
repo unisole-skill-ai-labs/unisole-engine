@@ -1264,6 +1264,7 @@ export const lmsService = {
 
     let primaryCourseTitle = "AI Agent Engineering: From Fundamentals to Production";
     let primaryPathwayId = "cs-agentic";
+    const seenLessonIds = new Set<string>();
 
     for (const enr of accessible) {
       const pathwayId = enr.pathway?.id || enr.pathway?.slug;
@@ -1287,8 +1288,6 @@ export const lmsService = {
         primaryPathwayId = pathwayId;
       }
 
-      const seenLessonIds = new Set<string>();
-
       for (const crs of coursesList) {
         const mods = crs.modules || [];
         mods.forEach((mod: any, mIdx: number) => {
@@ -1299,6 +1298,21 @@ export const lmsService = {
           modLessons.forEach((les: any, lIdx: number) => {
             if (seenLessonIds.has(les.id)) return;
             seenLessonIds.add(les.id);
+
+            let parsedContent: any = null;
+            try {
+              if (typeof les.content === "string" && les.content.startsWith("{")) {
+                parsedContent = JSON.parse(les.content);
+              }
+            } catch {}
+            const isFolder =
+              les.contentType === "FOLDER" ||
+              les.category === "FOLDER" ||
+              les.type === "folder" ||
+              parsedContent?.type === "FOLDER" ||
+              parsedContent?.category === "FOLDER" ||
+              parsedContent?.curriculumMode === "FOLDER";
+            if (isFolder) return;
 
             const isQuiz = les.contentType === "QUIZ" || les.id?.includes("_quiz");
             const isAssignment =
