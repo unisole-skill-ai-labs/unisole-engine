@@ -1,0 +1,20 @@
+# Who must review what. Replace the placeholder team handles with your real
+# GitHub teams (Settings > Teams), then enable "Require review from Code Owners"
+# on the production / staging branches.
+
+# Default: engine team owns everything not listed below
+*                                   @unisole-skill-ai-labs/engine-team
+
+# School module: owned by the school team
+/modules/school/                    @unisole-skill-ai-labs/school-team
+/.github/workflows/school-module-ci.yml @unisole-skill-ai-labs/school-team
+
+# Shared platform seams: changes need BOTH teams
+/src/platform/                      @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/scripts/check-module-boundaries.mjs @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/.github/workflows/platform-ci.yml  @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/package.json                       @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/package-lock.json                  @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/Dockerfile                         @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/docker-compose*.yml                @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team
+/docs/architecture/                 @unisole-skill-ai-labs/engine-team @unisole-skill-ai-labs/school-team

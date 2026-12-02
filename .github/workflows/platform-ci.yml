@@ -1,0 +1,96 @@
+# Platform CI: runs on EVERY pull request. Guards what both teams share:
+# module boundaries, the merged boot, and the single Docker image.
+name: Platform CI (modular monolith)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  boundaries:
+    name: Module boundary check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-module-boundaries.mjs
+
+  merged-boot:
+    name: Merged engine boot (engine + school, real PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: unisole
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PORT: 3000
+      NODE_ENV: development
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/unisole
+      # Merged database: same DB as the engine, school tables in schema "school"
+      SCHOOL_DATABASE_URL: postgres://postgres:postgres@localhost:5432/unisole
+      SCHOOL_DATABASE_SCHEMA: school
+      SCHOOL_DATABASE_SSL: "false"
+      SCHOOL_DATABASE_REQUIRED: "true"
+      JWT_SECRET: ci-secret
+      JWT_REFRESH_SECRET: ci-refresh-secret
+      KAFKA_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Boot and check engine, school module, legacy URLs and WebSockets
+        run: |
+          node dist/index.js > engine.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:3000/api/health >/dev/null && break; sleep 1; done
+          set -e
+          curl -sf http://localhost:3000/api/health
+          curl -sf http://localhost:3000/api/platform/modules | tee modules.json
+          node -e "const m=require('./modules.json').modules.find(x=>x.name==='school'); if(!m||m.status!=='ready'){console.error('school module not ready');process.exit(1)}"
+          curl -sf http://localhost:3000/api/school/health
+          curl -sf http://localhost:3000/api/school/tenant/list > /dev/null
+          curl -sf http://localhost:3000/api/tenant/list > /dev/null
+          curl -sf "http://localhost:3000/socket.io/?EIO=4&transport=polling" > /dev/null
+          (cd modules/school && node scripts/verify_staging.js http://localhost:3000 --merged)
+          node scripts/check-database-isolation.mjs
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merged-engine-log
+          path: engine.log
+          if-no-files-found: ignore
+
+  docker-image:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: unisole-engine:ci
+      - name: Image contains the school module
+        run: docker run --rm unisole-engine:ci node -e "require('@unisole/school'); console.log('school module resolvable')"

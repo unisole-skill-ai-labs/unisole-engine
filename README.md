@@ -1,5 +1,10 @@
 # Unisole Engine
 
+> **Modular monolith.** This repository also contains the school / student
+> system backend as the module `modules/school` (`@unisole/school`, served at
+> `/api/school`). Both ship in one image and one process but are owned and
+> tested separately. Start here: [docs/architecture/MODULAR_MONOLITH.md](docs/architecture/MODULAR_MONOLITH.md).
+
 Production TypeScript backend engine for the Unisole EdTech Platform — an Express + Drizzle (PostgreSQL) REST API with real-time Socket.IO support.
 
 ## Tech Stack

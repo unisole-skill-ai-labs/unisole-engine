@@ -34,9 +34,22 @@ import { pathwaysService } from "./services/pathways.service";
 import { pricingService } from "./services/pricing.service";
 import { enrollmentsService } from "./services/enrollments.service";
 import { logFileStorageStartupStatus } from "./services/file-storage.service";
+import {
+  mountModules,
+  attachModulesRealtime,
+  initModules,
+  stopModulesRealtime,
+  shutdownModules,
+  modulesStatus,
+} from "./platform";
 
 const app = express();
 app.set("trust proxy", process.env.TRUSTED_PROXY || ["loopback", "linklocal", "uniquelocal"]);
+
+// Platform modules (modules/*, e.g. @unisole/school at /api/school) are mounted
+// FIRST so their requests never pass through the engine's global middleware
+// below, and engine requests never pass through theirs. See src/platform.
+mountModules(app);
 const server = http.createServer(app);
 
 // Initialize Real-time Socket.io Engine
@@ -47,6 +60,8 @@ const io = new SocketIOServer(server, {
   },
 });
 setupPresentationSocket(io);
+// Plain-WebSocket hubs of modules take every upgrade that is not /socket.io.
+attachModulesRealtime(server);
 
 app.use(cors());
 app.use(compression({ threshold: 1024 }));
@@ -68,6 +83,7 @@ app.get("/", (_req, res) => {
 });
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.get("/api/platform/modules", (_req, res) => res.json({ status: "ok", modules: modulesStatus() }));
 
 // Route Groups
 app.use("/api/auth", authRouter);
@@ -152,6 +168,10 @@ async function bootstrap() {
   }
 
 
+  // 6. Start platform modules (school, ...). A failing module answers 503 on its
+  //    own URLs and never stops the engine.
+  await initModules();
+
   const PORT = Number(process.env.PORT ?? 3000);
   try {
     logFileStorageStartupStatus();
@@ -165,7 +185,9 @@ async function bootstrap() {
 
   const shutdown = async (signal: string) => {
     console.log(`[SHUTDOWN] Received ${signal}. Closing HTTP server and DB pool...`);
+    stopModulesRealtime();
     server.close(async () => {
+      await shutdownModules();
       try {
         await pool.end();
         console.log("[SHUTDOWN] Database pool closed successfully.");
