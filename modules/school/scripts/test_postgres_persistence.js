@@ -10,6 +10,8 @@ const assert = require('assert');
 const { spawn } = require('child_process');
 
 const url = process.env.TEST_DATABASE_URL;
+// School tables live in their own schema (default "school"); the test uses it too.
+const schema = (process.env.TEST_DATABASE_SCHEMA || 'school').toLowerCase();
 if (!url) { console.log('SKIPPED: set TEST_DATABASE_URL to a throw-away PostgreSQL database to run this test.'); process.exit(0); }
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 if (process.env.DATABASE_URL && process.env.DATABASE_URL === url) { console.error('REFUSED: TEST_DATABASE_URL is the same as DATABASE_URL. Use a separate test database.'); process.exit(1); }
@@ -28,7 +30,7 @@ async function call(method, p, body) {
 function startServer() {
   const child = spawn(process.execPath, ['src/server.js'], {
     cwd: path.resolve(__dirname, '..'),
-    env: Object.assign({}, process.env, { PORT: String(PORT), DATABASE_URL: url, DATABASE_SSL: process.env.TEST_DATABASE_SSL || 'false', KAFKA_ENABLED: 'false', GEMINI_API_KEY: '', GROQ_API_KEY: '', NODE_ENV: 'test' }),
+    env: Object.assign({}, process.env, { PORT: String(PORT), DATABASE_URL: url, SCHOOL_DATABASE_SCHEMA: schema, DATABASE_SSL: process.env.TEST_DATABASE_SSL || 'false', KAFKA_ENABLED: 'false', GEMINI_API_KEY: '', GROQ_API_KEY: '', NODE_ENV: 'test' }),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let log = '';
@@ -49,7 +51,7 @@ function stop(proc) {
 
 async function main() {
   const { Pool } = require('pg');
-  const admin = new Pool({ connectionString: url, ssl: process.env.TEST_DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false });
+  const admin = new Pool({ connectionString: url, options: `-c search_path=${schema}`, ssl: process.env.TEST_DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false });
   await admin.query('DROP TABLE IF EXISTS school_records');
 
   let proc = startServer();

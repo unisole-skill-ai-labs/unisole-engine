@@ -43,8 +43,10 @@ async function main() {
   }
 
   const { Pool } = require('pg');
-  const pool = new Pool({ connectionString: targetUrl });
+  const { searchPathOption, ensureSchema } = require('../src/config/dbSchema');
+  const pool = new Pool({ connectionString: targetUrl, options: searchPathOption() });
   const client = await pool.connect();
+  await ensureSchema(client);
   try {
     await client.query('BEGIN');
     for (const t of schoolRows) {

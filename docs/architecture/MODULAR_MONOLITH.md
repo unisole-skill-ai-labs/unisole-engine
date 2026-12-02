@@ -40,8 +40,12 @@ flowchart TB
     end
   end
 
-  ENGINE --> DB1[(PostgreSQL db: unisole)]
-  SCHOOL --> DB2[(PostgreSQL db: unisole_school)]
+  subgraph PG["PostgreSQL database: unisole (one database)"]
+    DB1[(schema public<br/>engine tables)]
+    DB2[(schema school<br/>school tables)]
+  end
+  ENGINE --> DB1
+  SCHOOL --> DB2
   SCHOOL -.optional.-> KAFKA[(Kafka)]
   SCHOOL -.-> GEMINI[Gemini / Groq APIs]
 ```
@@ -107,9 +111,15 @@ unisole-engine/
 4. **Own middleware.** Each module is mounted *before* the engine's global
    middleware and brings its own CORS, body limits, rate limits, 404 and error
    handler. Engine middleware never runs for school requests and vice versa.
-5. **Own data.** The school module uses its own database
-   (`SCHOOL_DATABASE_URL`, default `unisole_school` on the same server). No
-   cross-module SQL, no shared tables.
+5. **Own data, one database.** Engine and school share ONE PostgreSQL
+   database (`unisole`). Engine tables live in schema `public`; every school
+   connection uses `search_path = school`, so school tables live in schema
+   `school` and can never resolve to an engine table (both have a `users`
+   table, for example). Every school `.sql` file starts with
+   `SET search_path TO school;` and qualifies its DROPs
+   (`npm run test:sql-safety -w @unisole/school`). `drizzle.config.ts` has
+   `schemaFilter: ["public"]` so drizzle-kit never touches `school`.
+   `node scripts/check-database-isolation.mjs` verifies a live database.
 6. **Own env namespace.** Generic names (`DATABASE_URL`, `PORT`,
    `CORS_ORIGIN`, `DATA_DIR`, `TRUST_PROXY`, `DATABASE_SSL`,
    `DATABASE_REQUIRED`, `FRONTEND_URL`) belong to the engine; the school
@@ -124,12 +134,15 @@ Rules 1-3 are enforced in CI by `npm run check:boundaries`.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ENABLED_MODULES` | `school` | Modules to load. `none` = engine only (module code is never loaded). |
-| `SCHOOL_DATABASE_URL` | unset (memory) | School database. Created automatically if missing. |
+| `SCHOOL_DATABASE_URL` | unset (memory) | Same URL as `DATABASE_URL` (merged database). |
+| `SCHOOL_DATABASE_SCHEMA` | `school` | Schema holding all school tables (created automatically; `public` is refused). |
+| `SCHOOL_DATABASE_POOL_MAX` | `10` | School connection pool (engine uses 50; PostgreSQL default limit is 100). |
+| `SCHOOL_ALLOW_LOCALHOST_ORIGINS` | `true`, `false` if `NODE_ENV=production` | May frontends on `http://localhost:*` call the API? Staging yes, production no. |
 | `SCHOOL_DATABASE_REQUIRED` | `false` | `true` in production: school answers 503 instead of running without saved data. |
 | `SCHOOL_DATABASE_SSL` | on when `NODE_ENV=production` | Set `false` for the compose-internal Postgres. |
-| `SCHOOL_DATABASE_AUTO_CREATE` | `true` | `false` if the DB user may not `CREATE DATABASE`. |
+| `SCHOOL_DATABASE_AUTO_CREATE` | `true` | Only used if the URL names a database that does not exist yet. |
 | `SCHOOL_LEGACY_ROUTES` | `true` | Keep old `/api/questions`... URLs. Turn off after the school frontend moves to `/api/school`. |
-| `SCHOOL_CORS_ORIGIN` / `SCHOOL_FRONTEND_URL` | allow all | School CORS allow-list. |
+| `SCHOOL_CORS_ORIGIN` / `SCHOOL_FRONTEND_URL` | allow all | Deployed school frontends, e.g. `https://unisole-school.vercel.app`; `*` wildcard allowed inside a host (`https://unisole-school-*.vercel.app`). Applies to HTTP and WebSocket. |
 | `SCHOOL_DATA_DIR` | `/app/data/school` in Docker | Runtime files of the school module. |
 | `GEMINI_API_KEY`, `GROQ_API_KEY`, `KAFKA_*`, `WHATSAPP_*`, `RATE_LIMIT_*`, `DEFAULT_SCHOOL_ID` | | School-only keys, same names as before. |
 
@@ -175,3 +188,16 @@ The module already has its own package, database, env namespace, URL space and
 standalone runner (`src/server.js`). Extraction = deploy `modules/<name>` as its
 own container, route `/api/<name>` to it in nginx, remove it from
 `ENABLED_MODULES`. No code in the engine has to change.
+
+## Fresh database (new environment)
+
+The engine's start-up DDL creates only part of its tables on an empty
+database (this was already so on `production` before the merge). For a brand
+new database run, once, before the first start:
+
+```
+DATABASE_URL=... npx drizzle-kit push --force   # engine tables (public only)
+npm run db:migrate && npm run db:seed:system
+```
+
+The school schema is created by the school module on its first start.

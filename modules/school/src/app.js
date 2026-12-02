@@ -15,7 +15,7 @@
 const express = require('express');
 const cors = require('cors');
 
-const { env } = require('./config/env');
+const { buildOriginPolicy } = require('./config/origins');
 const persistence = require('./services/persistence');
 const { securityHeaders, rateLimit, notFound, errorHandler } = require('./middleware/security');
 
@@ -42,14 +42,6 @@ const ncertLibraryRouter = require('./routes/ncertLibrary');
 const questionBankRouter = require('./routes/questionBank');
 const testsDppsRouter = require('./routes/testsDpps');
 
-const DEFAULT_LOCAL_ORIGINS = [
-  'http://localhost:3008',
-  'http://127.0.0.1:3008',
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173'
-];
 
 // Routes that call AI services or read uploads get a stricter per-IP limit.
 const COSTLY_PATHS = [
@@ -65,18 +57,10 @@ const COSTLY_PATHS = [
   '/upload'
 ];
 
-function buildCors() {
-  const envOriginsRaw = [env('CORS_ORIGIN'), env('FRONTEND_URL')].filter(Boolean).join(',');
-  const allowAllOrigins = !envOriginsRaw || envOriginsRaw.split(',').map(s => s.trim()).includes('*');
-  const allowedOrigins = new Set([
-    ...DEFAULT_LOCAL_ORIGINS,
-    ...envOriginsRaw.split(',').map(s => s.trim().replace(/\/+$/, '')).filter(s => s && s !== '*')
-  ]);
+function buildCors(policy) {
   return cors({
     origin: (origin, callback) => {
-      if (!origin || allowAllOrigins) return callback(null, true);
-      const clean = origin.replace(/\/+$/, '');
-      if (allowedOrigins.has(clean)) return callback(null, true);
+      if (policy.isAllowed(origin)) return callback(null, true);
       return callback(new Error(`Origin ${origin} not allowed by CORS policy`));
     },
     credentials: true
@@ -84,13 +68,13 @@ function buildCors() {
 }
 
 /**
- * @param {{ realtime?: { activeCount: () => number } }} [deps]
+ * @param {{ realtime?: { activeCount: () => number }, originPolicy?: { isAllowed: (o?: string) => boolean } }} [deps]
  */
-function createSchoolApp({ realtime } = {}) {
+function createSchoolApp({ realtime, originPolicy = buildOriginPolicy() } = {}) {
   const app = express();
   app.disable('x-powered-by');
 
-  app.use(buildCors());
+  app.use(buildCors(originPolicy));
   app.use(securityHeaders);
   app.use(express.json({ limit: '25mb' }));
   app.use(express.urlencoded({ extended: true, limit: '25mb' }));

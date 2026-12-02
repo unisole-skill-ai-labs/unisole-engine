@@ -5,6 +5,14 @@
 -- ============================================================================
 
 -- 1. Insert Classes
+-- ---------------------------------------------------------------------------
+-- MERGED DATABASE SAFETY: this file only ever touches the "school" schema.
+-- The engine's tables live in "public" of the same database and must never be
+-- read, dropped or changed from here. Do not remove these two lines.
+CREATE SCHEMA IF NOT EXISTS school;
+SET search_path TO school;
+-- ---------------------------------------------------------------------------
+
 INSERT INTO classes (id, grade_name, stream) VALUES
 (1, 'Class XI', 'Science (PCM/PCB)'),
 (2, 'Class XII', 'Science (PCM/PCB)'),

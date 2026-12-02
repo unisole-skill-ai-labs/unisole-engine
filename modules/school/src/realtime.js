@@ -9,7 +9,7 @@
 
 const { WebSocketServer } = require('ws');
 
-function createRealtime() {
+function createRealtime({ originPolicy } = {}) {
   const wss = new WebSocketServer({ noServer: true });
   const clients = new Set();
 
@@ -52,6 +52,12 @@ function createRealtime() {
   function attach(server, { shouldHandle } = {}) {
     server.on('upgrade', (req, socket, head) => {
       if (typeof shouldHandle === 'function' && !shouldHandle(req)) return;
+      // Browsers send Origin on WebSocket handshakes; apply the same rule as CORS.
+      if (originPolicy && !originPolicy.isAllowed(req.headers.origin)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
     });
   }

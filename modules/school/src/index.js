@@ -23,13 +23,15 @@ function createSchoolModule({ hosted = true, basePath = '/api/school' } = {}) {
   const db = require('./config/database');
   const persistence = require('./services/persistence');
   const { createRealtime } = require('./realtime');
+  const { buildOriginPolicy } = require('./config/origins');
   const { createSchoolApp } = require('./app');
   const { initKafkaProducer } = require('./kafka/producer');
   const { initKafkaConsumer, setBroadcastCallback } = require('./kafka/consumer');
 
-  const realtime = createRealtime();
+  const originPolicy = buildOriginPolicy();
+  const realtime = createRealtime({ originPolicy });
   setBroadcastCallback(realtime.broadcast);
-  const app = createSchoolApp({ realtime });
+  const app = createSchoolApp({ realtime, originPolicy });
 
   const state = { status: 'created', error: null, startedAt: null };
 
@@ -71,6 +73,7 @@ function createSchoolModule({ hosted = true, basePath = '/api/school' } = {}) {
     return {
       status: state.status,
       activeWebSockets: realtime.activeCount(),
+      localhostFrontendsAllowed: originPolicy.allowLocalhost,
       storage: persistence.status()
     };
   }

@@ -29,11 +29,15 @@ services:
       DATABASE_URL: postgres://postgres:postgres@db:5432/unisole
       # ---- Platform modules (src/platform). School module = modules/school at /api/school ----
       ENABLED_MODULES: ${ENABLED_MODULES:-school}
-      SCHOOL_DATABASE_URL: postgres://postgres:postgres@db:5432/${SCHOOL_DB_NAME:-unisole_school}
+      # Same database as the engine; school tables live in their own schema.
+      SCHOOL_DATABASE_URL: postgres://postgres:postgres@db:5432/unisole
+      SCHOOL_DATABASE_SCHEMA: ${SCHOOL_DATABASE_SCHEMA:-school}
       SCHOOL_DATABASE_SSL: ${SCHOOL_DATABASE_SSL:-false}
       SCHOOL_DATABASE_REQUIRED: ${SCHOOL_DATABASE_REQUIRED:-false}
       SCHOOL_LEGACY_ROUTES: ${SCHOOL_LEGACY_ROUTES:-true}
       SCHOOL_CORS_ORIGIN: ${SCHOOL_CORS_ORIGIN:-}
+      # May a frontend running on a developer machine (localhost) call this backend?
+      SCHOOL_ALLOW_LOCALHOST_ORIGINS: ${SCHOOL_ALLOW_LOCALHOST_ORIGINS:-true}
       DEFAULT_SCHOOL_ID: ${DEFAULT_SCHOOL_ID:-sch_unisole_001}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}

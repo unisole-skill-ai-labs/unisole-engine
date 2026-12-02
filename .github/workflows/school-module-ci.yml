@@ -91,8 +91,10 @@ jobs:
           PGPASSWORD: haps_secure_password_2026
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
-          psql -h localhost -U haps_admin -d haps_scholar_db -f database/schema.sql
-          psql -h localhost -U haps_admin -d haps_scholar_db -f database/seed_data.sql
+          # Each school SQL file pins itself to the "school" schema (SET search_path TO school),
+          # so it can never touch the engine's tables in "public" of the same database.
+          psql -v ON_ERROR_STOP=1 -h localhost -U haps_admin -d haps_scholar_db -f database/schema.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U haps_admin -d haps_scholar_db -f database/seed_data.sql
           node scripts/sync_curriculum_content.js
       - name: Persistence round-trip test (throw-away database)
         working-directory: modules/school

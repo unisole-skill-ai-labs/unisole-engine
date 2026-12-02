@@ -17,6 +17,9 @@ const WebSocket = require('ws');
 process.env.DATABASE_URL = 'postgres://engine:engine@127.0.0.1:1/engine_db_must_not_be_used';
 delete process.env.SCHOOL_DATABASE_URL;
 process.env.KAFKA_ENABLED = 'false';
+// Production-style origin rules: deployed frontends only, no localhost.
+process.env.SCHOOL_CORS_ORIGIN = 'https://school.example.com,https://unisole-school-*.vercel.app';
+process.env.SCHOOL_ALLOW_LOCALHOST_ORIGINS = 'false';
 
 const { createSchoolModule, LEGACY_PREFIXES } = require('../src/index');
 
@@ -32,9 +35,9 @@ function check(name, ok, extra) {
   else { failed++; console.log(`  FAIL ${name}${extra ? ' :: ' + extra : ''}`); }
 }
 
-function wsProbe(url) {
+function wsProbe(url, origin) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(url, { handshakeTimeout: 1500 });
+    const ws = new WebSocket(url, origin ? { handshakeTimeout: 1500, origin } : { handshakeTimeout: 1500 });
     let done = false;
     const finish = (v) => { if (!done) { done = true; try { ws.terminate(); } catch (e) { /* ignore */ } resolve(v); } };
     ws.on('message', (m) => { try { finish(JSON.parse(m.toString()).type); } catch (e) { finish('bad-json'); } });
@@ -80,6 +83,13 @@ const keepAlive = setInterval(() => {}, 1000);
 
   check('WebSocket on / reaches school hub', (await wsProbe(base.replace('http', 'ws') + '/')) === 'CONNECTION_ESTABLISHED');
   check('WebSocket on /ws/school reaches school hub', (await wsProbe(base.replace('http', 'ws') + '/ws/school')) === 'CONNECTION_ESTABLISHED');
+  const preflight = async (origin) => (await fetch(`${base}/api/school/health`, { method: 'OPTIONS', headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' } })).status;
+  check('CORS: listed origin allowed', (await preflight('https://school.example.com')) === 204);
+  check('CORS: wildcard Vercel origin allowed', (await preflight('https://unisole-school-git-staging-team.vercel.app')) === 204);
+  check('CORS: unknown origin refused', (await preflight('https://evil.example.org')) === 403);
+  check('CORS: localhost refused when SCHOOL_ALLOW_LOCALHOST_ORIGINS=false', (await preflight('http://localhost:3008')) === 403);
+  check('WebSocket from localhost origin refused', (await wsProbe(base.replace('http', 'ws') + '/ws/school', 'http://localhost:3008')) !== 'CONNECTION_ESTABLISHED');
+  check('WebSocket from allowed origin accepted', (await wsProbe(base.replace('http', 'ws') + '/ws/school', 'https://school.example.com')) === 'CONNECTION_ESTABLISHED');
   check('WebSocket on /socket.io is left to the host', (await wsProbe(base.replace('http', 'ws') + '/socket.io/?EIO=4&transport=websocket')) !== 'CONNECTION_ESTABLISHED');
 
   school.stopRealtime();

@@ -7,6 +7,14 @@
 -- ============================================================================
 
 -- Enum for Streams
+-- ---------------------------------------------------------------------------
+-- MERGED DATABASE SAFETY: this file only ever touches the "school" schema.
+-- The engine's tables live in "public" of the same database and must never be
+-- read, dropped or changed from here. Do not remove these two lines.
+CREATE SCHEMA IF NOT EXISTS school;
+SET search_path TO school;
+-- ---------------------------------------------------------------------------
+
 CREATE TYPE academic_stream AS ENUM ('FOUNDATION', 'NON_MEDICAL', 'MEDICAL', 'COMMON_SENIOR');
 
 -- Enum for Subject Names

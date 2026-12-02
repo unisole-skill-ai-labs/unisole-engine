@@ -24,11 +24,12 @@ function poolConfig(url) {
     console.log('DATABASE_URL is not set in backend/.env. The server keeps data in memory only.');
     process.exit(1);
   }
-  const pool = new Pool(poolConfig(url));
+  const schema = (process.env.SCHOOL_DATABASE_SCHEMA || 'school').toLowerCase();
+  const pool = new Pool(Object.assign(poolConfig(url), { options: `-c search_path=${schema}` }));
   try {
     const host = (() => { try { const u = new URL(url); return `${u.hostname}:${u.port || 5432}${u.pathname}`; } catch (e) { return '(unreadable URL)'; } })();
-    console.log(`Database: ${host}`);
-    const exists = await pool.query("SELECT to_regclass('public.school_records') AS t");
+    console.log(`Database: ${host}  (schema "${schema}")`);
+    const exists = await pool.query(`SELECT to_regclass('${schema}.school_records') AS t`);
     if (!exists.rows[0].t) {
       console.log('Connected. Table school_records does not exist yet; it is created when the server starts.');
       return;

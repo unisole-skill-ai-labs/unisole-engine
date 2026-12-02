@@ -27,6 +27,7 @@
 const crypto = require('crypto');
 const db = require('../config/database');
 const { env } = require('../config/env');
+const { schoolSchema } = require('../config/dbSchema');
 
 const TABLE = 'school_records';
 const ORDER_COLLECTION = '__order__';
@@ -285,6 +286,7 @@ function status() {
   return {
     mode: state.mode,
     durable: state.mode === 'postgresql',
+    schema: state.mode === 'postgresql' ? schoolSchema() : null,
     ready: state.ready,
     recordsStored: state.recordsStored,
     lastSavedAt: state.lastFlushAt,

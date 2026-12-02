@@ -26,8 +26,9 @@
     "test:schedule": "node scripts/test_schedule.js",
     "test:question-bank": "node scripts/test_question_bank.js",
     "test:tests-dpps": "node scripts/test_tests_dpps.js",
-    "test:all": "npm test && npm run test:board-paper && npm run test:progress && node scripts/test_latex_rendering_and_options.js && npm run test:dual-mode && npm run test:remedial && npm run test:dpp && npm run test:schedule && npm run test:question-bank && npm run test:tests-dpps && npm run test:module-contract",
-    "test:module-contract": "node scripts/test_module_contract.js"
+    "test:all": "npm test && npm run test:board-paper && npm run test:progress && node scripts/test_latex_rendering_and_options.js && npm run test:dual-mode && npm run test:remedial && npm run test:dpp && npm run test:schedule && npm run test:question-bank && npm run test:tests-dpps && npm run test:module-contract && npm run test:sql-safety",
+    "test:module-contract": "node scripts/test_module_contract.js",
+    "test:sql-safety": "node scripts/test_sql_schema_safety.js"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

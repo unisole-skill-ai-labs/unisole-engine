@@ -1,15 +1,15 @@
 // ============================================================================
-// Create the school module's PostgreSQL database on first start if missing.
+// Prepare the school module's place in PostgreSQL on start-up
 // ----------------------------------------------------------------------------
-// In the merged engine the school module uses its own database on the same
-// PostgreSQL server (SCHOOL_DATABASE_URL, e.g. .../unisole_school). Existing
-// servers were created with only the engine's database, so on the first start
-// this connects to the server's "postgres" maintenance database and runs
-// CREATE DATABASE. It never drops or alters anything.
-// Turn off with SCHOOL_DATABASE_AUTO_CREATE=false (e.g. when the DB user has no
-// CREATEDB right and the database is created by an admin instead).
+// 1. If SCHOOL_DATABASE_URL names a database that does not exist yet, create
+//    it (only needed when the school module is pointed at a separate
+//    database; with the merged setup it is the engine's existing database).
+// 2. Create the school schema ("school" by default) if it is missing.
+// Never drops or alters anything. Turn the database creation off with
+// SCHOOL_DATABASE_AUTO_CREATE=false.
 // ============================================================================
 const { env } = require('./env');
+const { ensureSchema, schoolSchema } = require('./dbSchema');
 
 function sslFor(url) {
   if (/[?&]sslmode=/.test(url)) return undefined;
@@ -18,38 +18,55 @@ function sslFor(url) {
   return wantSsl ? { rejectUnauthorized: false } : false;
 }
 
-async function ensureDatabaseExists() {
-  const url = env('DATABASE_URL');
-  if (!url) return 'no-url';
-  if (String(env('DATABASE_AUTO_CREATE') || '').toLowerCase() === 'false') return 'disabled';
-  let Client;
-  try { ({ Client } = require('pg')); } catch (e) { return 'no-pg'; }
-
-  const probe = new Client({ connectionString: url, ssl: sslFor(url), connectionTimeoutMillis: 5000 });
-  try {
-    await probe.connect();
-    await probe.end();
-    return 'exists';
-  } catch (err) {
-    try { await probe.end(); } catch (e) { /* ignore */ }
-    if (err.code !== '3D000') return 'unreachable'; // 3D000 = database does not exist
-  }
-
+async function createDatabase(url, Client) {
   const target = new URL(url);
   const dbName = decodeURIComponent(target.pathname.replace(/^\//, ''));
-  if (!dbName) return 'no-name';
+  if (!dbName) return false;
   target.pathname = '/postgres';
   const admin = new Client({ connectionString: target.toString(), ssl: sslFor(url), connectionTimeoutMillis: 5000 });
   try {
     await admin.connect();
     await admin.query(`CREATE DATABASE "${dbName.replace(/"/g, '""')}"`);
     console.log(`[SCHOOL][DATABASE] Created database "${dbName}" for the school module.`);
-    return 'created';
+    return true;
   } catch (err) {
     console.warn(`[SCHOOL][DATABASE] Could not create database "${dbName}": ${err.message}`);
-    return 'create-failed';
+    return false;
   } finally {
     try { await admin.end(); } catch (e) { /* ignore */ }
+  }
+}
+
+async function ensureDatabaseExists() {
+  const url = env('DATABASE_URL');
+  if (!url) return 'no-url';
+  let Client;
+  try { ({ Client } = require('pg')); } catch (e) { return 'no-pg'; }
+
+  const connect = async () => {
+    const c = new Client({ connectionString: url, ssl: sslFor(url), connectionTimeoutMillis: 5000 });
+    await c.connect();
+    return c;
+  };
+
+  let client;
+  try {
+    client = await connect();
+  } catch (err) {
+    if (err.code !== '3D000') return 'unreachable'; // 3D000 = database does not exist
+    if (String(env('DATABASE_AUTO_CREATE') || '').toLowerCase() === 'false') return 'missing';
+    if (!(await createDatabase(url, Client))) return 'create-failed';
+    try { client = await connect(); } catch (e) { return 'unreachable'; }
+  }
+  try {
+    await ensureSchema(client);
+    console.log(`[SCHOOL][DATABASE] Schema "${schoolSchema()}" is ready.`);
+    return 'ready';
+  } catch (err) {
+    console.warn(`[SCHOOL][DATABASE] Could not create schema "${schoolSchema()}": ${err.message}`);
+    return 'schema-failed';
+  } finally {
+    try { await client.end(); } catch (e) { /* ignore */ }
   }
 }
 

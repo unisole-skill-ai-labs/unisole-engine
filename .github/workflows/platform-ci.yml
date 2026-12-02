@@ -43,7 +43,9 @@ jobs:
       PORT: 3000
       NODE_ENV: development
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/unisole
-      SCHOOL_DATABASE_URL: postgres://postgres:postgres@localhost:5432/unisole_school
+      # Merged database: same DB as the engine, school tables in schema "school"
+      SCHOOL_DATABASE_URL: postgres://postgres:postgres@localhost:5432/unisole
+      SCHOOL_DATABASE_SCHEMA: school
       SCHOOL_DATABASE_SSL: "false"
       SCHOOL_DATABASE_REQUIRED: "true"
       JWT_SECRET: ci-secret
@@ -70,6 +72,7 @@ jobs:
           curl -sf http://localhost:3000/api/tenant/list > /dev/null
           curl -sf "http://localhost:3000/socket.io/?EIO=4&transport=polling" > /dev/null
           (cd modules/school && node scripts/verify_staging.js http://localhost:3000 --merged)
+          node scripts/check-database-isolation.mjs
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

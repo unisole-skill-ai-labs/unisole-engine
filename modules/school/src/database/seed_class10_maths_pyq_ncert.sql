@@ -3,6 +3,14 @@
 -- Total Entries: 438
 -- ============================================================================
 
+-- ---------------------------------------------------------------------------
+-- MERGED DATABASE SAFETY: this file only ever touches the "school" schema.
+-- The engine's tables live in "public" of the same database and must never be
+-- read, dropped or changed from here. Do not remove these two lines.
+CREATE SCHEMA IF NOT EXISTS school;
+SET search_path TO school;
+-- ---------------------------------------------------------------------------
+
 INSERT INTO bank_class10_math_pyq_ncert (
     id, grade, stream, subject, chapter_number, chapter_name, topic, subtopic,
     question_source, curriculum_board, pyq_appearance, difficulty, question_format,

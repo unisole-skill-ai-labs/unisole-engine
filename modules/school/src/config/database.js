@@ -4,6 +4,7 @@
 // ============================================================================
 
 const { env } = require('./env');
+const { searchPathOption, schoolSchema } = require('./dbSchema');
 
 let Pool = null;
 try {
@@ -4249,7 +4250,11 @@ function initDatabase() {
     const wantSsl = sslEnv === 'true' || (sslEnv !== 'false' && process.env.NODE_ENV === 'production');
     const poolConfig = {
       connectionString,
-      max: 20,
+      // All school tables live in their own schema inside the shared database.
+      options: searchPathOption(),
+      // The engine's pool (max 50) uses the same PostgreSQL server; keep the sum
+      // well under PostgreSQL's default max_connections (100).
+      max: Math.max(1, Number(env('DATABASE_POOL_MAX')) || 10),
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000
     };
@@ -4258,7 +4263,7 @@ function initDatabase() {
 
     pool.on('connect', () => {
       isConnected = true;
-      console.log('[DATABASE] Connected to PostgreSQL 16 successfully.');
+      console.log(`[DATABASE] Connected to PostgreSQL (schema "${schoolSchema()}").`);
     });
 
     pool.on('error', (err) => {

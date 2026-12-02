@@ -3,30 +3,36 @@
 -- Target: Unisole AI School (CBSE, State Boards, JEE, NEET, Olympiads)
 -- ============================================================================
 
--- Enable required extensions
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+-- No extensions needed: gen_random_uuid() is built into PostgreSQL 13+.
 
 -- Clean existing tables if needed
-DROP TABLE IF EXISTS dpp_attempts CASCADE;
-DROP TABLE IF EXISTS curriculum_content CASCADE;
-DROP TABLE IF EXISTS schools CASCADE;
-DROP TABLE IF EXISTS weekly_smart_reports CASCADE;
-DROP TABLE IF EXISTS handwritten_evaluations CASCADE;
-DROP TABLE IF EXISTS student_question_telemetry CASCADE;
-DROP TABLE IF EXISTS concept_mastery CASCADE;
-DROP TABLE IF EXISTS assessment_questions CASCADE;
-DROP TABLE IF EXISTS assessments CASCADE;
-DROP TABLE IF EXISTS questions CASCADE;
-DROP TABLE IF EXISTS subtopics CASCADE;
-DROP TABLE IF EXISTS topics CASCADE;
-DROP TABLE IF EXISTS subjects CASCADE;
-DROP TABLE IF EXISTS classes CASCADE;
-DROP TABLE IF EXISTS users CASCADE;
+-- ---------------------------------------------------------------------------
+-- MERGED DATABASE SAFETY: this file only ever touches the "school" schema.
+-- The engine's tables live in "public" of the same database and must never be
+-- read, dropped or changed from here. Do not remove these two lines.
+CREATE SCHEMA IF NOT EXISTS school;
+SET search_path TO school;
+-- ---------------------------------------------------------------------------
+
+DROP TABLE IF EXISTS school.dpp_attempts CASCADE;
+DROP TABLE IF EXISTS school.curriculum_content CASCADE;
+DROP TABLE IF EXISTS school.schools CASCADE;
+DROP TABLE IF EXISTS school.weekly_smart_reports CASCADE;
+DROP TABLE IF EXISTS school.handwritten_evaluations CASCADE;
+DROP TABLE IF EXISTS school.student_question_telemetry CASCADE;
+DROP TABLE IF EXISTS school.concept_mastery CASCADE;
+DROP TABLE IF EXISTS school.assessment_questions CASCADE;
+DROP TABLE IF EXISTS school.assessments CASCADE;
+DROP TABLE IF EXISTS school.questions CASCADE;
+DROP TABLE IF EXISTS school.subtopics CASCADE;
+DROP TABLE IF EXISTS school.topics CASCADE;
+DROP TABLE IF EXISTS school.subjects CASCADE;
+DROP TABLE IF EXISTS school.classes CASCADE;
+DROP TABLE IF EXISTS school.users CASCADE;
 
 -- 1. USERS & ROLES TABLE
 CREATE TABLE users (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     full_name VARCHAR(120) NOT NULL,
     email VARCHAR(150) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
@@ -74,7 +80,7 @@ CREATE TABLE subtopics (
 
 -- 3. QUESTION BANK WITH LATEX & COMPETITIVE EXAM METADATA
 CREATE TABLE questions (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     subtopic_id INT REFERENCES subtopics(id) ON DELETE SET NULL,
     created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     curriculum_board VARCHAR(30) NOT NULL CHECK (curriculum_board IN ('CBSE', 'HP_BOARD', 'JEE_MAIN', 'JEE_ADVANCED', 'NEET', 'OLYMPIAD')),
@@ -99,7 +105,7 @@ CREATE TABLE questions (
 
 -- 4. ASSESSMENTS / TESTS / HOMEWORK SETS
 CREATE TABLE assessments (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     title VARCHAR(200) NOT NULL,
     description TEXT,
     teacher_id UUID REFERENCES users(id) ON DELETE SET NULL,
@@ -126,7 +132,7 @@ CREATE TABLE assessment_questions (
 
 -- 5. SUB-SECOND STUDENT QUESTION TELEMETRY (STREAMED VIA KAFKA)
 CREATE TABLE student_question_telemetry (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     assessment_id UUID REFERENCES assessments(id) ON DELETE CASCADE,
     question_id UUID REFERENCES questions(id) ON DELETE CASCADE,
     student_id UUID REFERENCES users(id) ON DELETE CASCADE,
@@ -151,7 +157,7 @@ CREATE INDEX idx_telemetry_assessment ON student_question_telemetry(assessment_i
 
 -- 6. DYNAMIC CONCEPT MASTERY MATRIX
 CREATE TABLE concept_mastery (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     student_id UUID REFERENCES users(id) ON DELETE CASCADE,
     subtopic_id INT REFERENCES subtopics(id) ON DELETE CASCADE,
     
@@ -169,7 +175,7 @@ CREATE INDEX idx_concept_mastery_student ON concept_mastery(student_id);
 
 -- 7. HANDWRITTEN ANSWER SHEET EVALUATION (VISION AI + TEACHER AUDIT)
 CREATE TABLE handwritten_evaluations (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     assessment_id UUID REFERENCES assessments(id) ON DELETE CASCADE,
     student_id UUID REFERENCES users(id) ON DELETE CASCADE,
     question_id UUID REFERENCES questions(id) ON DELETE CASCADE,
@@ -190,7 +196,7 @@ CREATE TABLE handwritten_evaluations (
 
 -- 8. WEEKLY SMART REPORT CARDS (DUAL-ACTION DIRECTIVES)
 CREATE TABLE weekly_smart_reports (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     student_id UUID REFERENCES users(id) ON DELETE CASCADE,
     week_start_date DATE NOT NULL,
     week_end_date DATE NOT NULL,
