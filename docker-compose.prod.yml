@@ -51,8 +51,6 @@ services:
       # May a frontend running on a developer machine (localhost) call this backend?
       SCHOOL_ALLOW_LOCALHOST_ORIGINS: ${SCHOOL_ALLOW_LOCALHOST_ORIGINS:-false}
       DEFAULT_SCHOOL_ID: ${DEFAULT_SCHOOL_ID:-sch_unisole_001}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
       KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
       WHATSAPP_API_TOKEN: ${WHATSAPP_API_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET}
