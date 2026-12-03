@@ -15,6 +15,10 @@ import { otpDeliveryService } from "./otp-delivery.service";
 const OTP_EXPIRY_MINUTES = 10;
 const DEFAULT_OTP = process.env.DEFAULT_OTP || "1234";
 
+function isDevMockOtpEnabled(): boolean {
+  return process.env.NODE_ENV !== "production" && process.env.ALLOW_MOCK_OTP === "true";
+}
+
 export const otpService = {
   /**
    * Generates real OTP, stores real OTP in DB table, and dispatches via delivery provider.
@@ -35,15 +39,19 @@ export const otpService = {
     }
 
     const isProd = process.env.NODE_ENV === "production";
+    const devMockOtp = isDevMockOtpEnabled();
     const hasFast2sms = !!process.env.FAST2SMS_API_KEY;
     const isMock =
-      !isProd &&
-      (!hasFast2sms &&
+      devMockOtp ||
+      (!isProd &&
+        !hasFast2sms &&
         (!process.env.OTP_PROVIDER ||
           process.env.OTP_PROVIDER.toUpperCase() === "MOCK"));
 
-    // Generate real 4-digit numeric verification code (e.g. 1234 or random code)
-    const otp = isMock
+    // Generate real 4-digit numeric verification code (or 0000/DEFAULT_OTP in mock mode)
+    const otp = devMockOtp
+      ? "0000"
+      : isMock
       ? DEFAULT_OTP
       : Math.floor(1000 + Math.random() * 9000).toString();
 
@@ -64,6 +72,16 @@ export const otpService = {
       maxAttempts: 5,
       expiresAt,
     });
+
+    // Skip external SMS/WhatsApp provider when DEV-ONLY ALLOW_MOCK_OTP is enabled
+    if (devMockOtp) {
+      return {
+        success: true,
+        message: `Verification code dispatched to ${phone}`,
+        dummyOtp: "0000",
+        provider: "MOCK",
+      };
+    }
 
     // Delegate delivery to external provider (or Mock provider)
     const deliveryResult = await otpDeliveryService.deliver({
@@ -103,12 +121,22 @@ export const otpService = {
     const trimmedInput = inputOtp.trim();
 
     const isProd = process.env.NODE_ENV === "production";
+    const devMockOtp = isDevMockOtpEnabled();
     const hasFast2sms = !!process.env.FAST2SMS_API_KEY;
     const isMock =
       !isProd &&
       (!hasFast2sms &&
         (!process.env.OTP_PROVIDER ||
           process.env.OTP_PROVIDER.toUpperCase() === "MOCK"));
+
+    // DEV-ONLY mock OTP (0000): strictly disabled in production
+    if (devMockOtp && trimmedInput === "0000") {
+      const record = await otpRepository.findLatestPendingByPhone(phone);
+      if (record) {
+        await otpRepository.markVerified(record.id);
+      }
+      return true;
+    }
 
     // If default OTP (1234) is entered when mock mode is active (strictly disabled in production)
     if (!isProd && isMock && trimmedInput === DEFAULT_OTP) {

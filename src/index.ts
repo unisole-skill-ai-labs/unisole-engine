@@ -94,6 +94,9 @@ app.use(notFound);
 app.use(errorHandler);
 
 async function bootstrap() {
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_MOCK_OTP === "true") {
+    console.warn("[SECURITY] ALLOW_MOCK_OTP is set in production and is completely ignored.");
+  }
   try {
     const res = await pool.query("SELECT 1 as connected");
     if (res.rows?.[0]?.connected) {
