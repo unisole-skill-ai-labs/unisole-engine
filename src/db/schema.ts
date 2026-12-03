@@ -15,6 +15,8 @@ import {
   pgSequence,
   pgEnum,
   jsonb,
+  smallint,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { sql, InferSelectModel, InferInsertModel } from "drizzle-orm";
 
@@ -454,6 +456,10 @@ export const users = pgTable(
     collegeId: varchar("college_id", { length: 50 }),
     collegeName: varchar("college_name", { length: 200 }),
     branch: varchar({ length: 100 }),
+    programId: varchar("program_id", { length: 50 }),
+    streamId: varchar("stream_id", { length: 50 }),
+    yearOfStudy: smallint("year_of_study"),
+    programSource: varchar("program_source", { length: 30 }),
     departmentId: varchar("department_id", { length: 50 }),
     designation: varchar({ length: 150 }),
     role: userRole().default("STUDENT").notNull(),
@@ -478,7 +484,28 @@ export const users = pgTable(
     index("idx_users_signup_source").using("btree", table.signupSource.asc().nullsLast()),
     index("idx_users_signup_session").using("btree", table.signupSessionCode.asc().nullsLast()),
     index("idx_users_role_created").on(table.role, table.createdAt),
+    index("idx_users_college_id").using("btree", table.collegeId.asc().nullsLast()),
+    index("idx_users_program_id").using("btree", table.programId.asc().nullsLast()),
     unique("uq_users_phone").on(table.phone),
+    foreignKey({
+      columns: [table.collegeId],
+      foreignColumns: [colleges.id],
+      name: "fk_users_college",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.programId],
+      foreignColumns: [programs.id],
+      name: "fk_users_program",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.streamId],
+      foreignColumns: [programStreams.id],
+      name: "fk_users_stream",
+    }).onDelete("set null"),
+    check(
+      "chk_users_year_of_study",
+      sql`year_of_study IS NULL OR (year_of_study >= 0 AND year_of_study <= 6)`
+    ),
   ]
 );
 
@@ -555,10 +582,13 @@ export const branches = pgTable(
       .default(sql`('brn_'::text || nextval('branches_id_seq'::regclass))`)
       .primaryKey()
       .notNull(),
-    collegeId: varchar("college_id", { length: 50 }).notNull(),
+    collegeId: varchar("college_id", { length: 50 }),
     name: varchar({ length: 200 }).notNull(),
     code: varchar({ length: 100 }),
     description: text(),
+    programId: varchar("program_id", { length: 50 }),
+    streamId: varchar("stream_id", { length: 50 }),
+    programSource: varchar("program_source", { length: 30 }),
     isActive: boolean("is_active").default(true).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
@@ -570,11 +600,22 @@ export const branches = pgTable(
   (table) => [
     index("idx_branches_college").using("btree", table.collegeId.asc().nullsLast()),
     index("idx_branches_is_active").using("btree", table.isActive.asc().nullsLast()),
+    index("idx_branches_program_id").using("btree", table.programId.asc().nullsLast()),
     foreignKey({
       columns: [table.collegeId],
       foreignColumns: [colleges.id],
       name: "fk_branches_college",
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.programId],
+      foreignColumns: [programs.id],
+      name: "fk_branches_program",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.streamId],
+      foreignColumns: [programStreams.id],
+      name: "fk_branches_stream",
+    }).onDelete("set null"),
   ]
 );
 
@@ -2584,6 +2625,114 @@ export const authAuditLogs = pgTable(
   (table) => [
     index("idx_auth_audit_target").using("btree", table.targetUserId.asc().nullsLast()),
     index("idx_auth_audit_created").using("btree", table.createdAt.asc().nullsLast()),
+  ]
+);
+
+// ============================================================
+// 3c. CANONICAL PROGRAMS, STREAMS & INTERNSHIP REGISTRATIONS
+// ============================================================
+
+export const programs = pgTable(
+  "programs",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    code: varchar({ length: 30 }).notNull(),
+    name: varchar({ length: 100 }).notNull(),
+    aliases: jsonb("aliases").default(sql`'[]'::jsonb`).notNull(),
+    sortOrder: integer("sort_order").default(0).notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_programs_code").on(table.code),
+    index("idx_programs_active_sort").on(table.isActive, table.sortOrder),
+  ]
+);
+
+export const programStreams = pgTable(
+  "program_streams",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    programId: varchar("program_id", { length: 50 }).notNull(),
+    name: varchar({ length: 120 }).notNull(),
+    aliases: jsonb("aliases").default(sql`'[]'::jsonb`).notNull(),
+    sortOrder: integer("sort_order").default(0).notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_program_streams_program_name").on(table.programId, table.name),
+    index("idx_program_streams_program_active").on(table.programId, table.isActive, table.sortOrder),
+    foreignKey({
+      columns: [table.programId],
+      foreignColumns: [programs.id],
+      name: "fk_program_streams_program",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const internshipRegistrations = pgTable(
+  "internship_registrations",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    collegeId: varchar("college_id", { length: 50 }),
+    collegeName: varchar("college_name", { length: 200 }).notNull(),
+    programId: varchar("program_id", { length: 50 }),
+    programName: varchar("program_name", { length: 150 }).notNull(),
+    streamId: varchar("stream_id", { length: 50 }),
+    streamName: varchar("stream_name", { length: 150 }),
+    yearOfStudy: smallint("year_of_study").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_internship_registrations_user").on(table.userId),
+    index("idx_internship_reg_college").using("btree", table.collegeId.asc().nullsLast()),
+    index("idx_internship_reg_program").using("btree", table.programId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_reg_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.collegeId],
+      foreignColumns: [colleges.id],
+      name: "fk_internship_reg_college",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.programId],
+      foreignColumns: [programs.id],
+      name: "fk_internship_reg_program",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.streamId],
+      foreignColumns: [programStreams.id],
+      name: "fk_internship_reg_stream",
+    }).onDelete("set null"),
+    check("chk_internship_year_of_study", sql`year_of_study >= 0 AND year_of_study <= 6`),
+    check(
+      "chk_internship_college_name",
+      sql`college_id IS NOT NULL OR (length(trim(college_name)) BETWEEN 2 AND 150)`
+    ),
+    check(
+      "chk_internship_program_name",
+      sql`program_id IS NOT NULL OR (length(trim(program_name)) BETWEEN 2 AND 150)`
+    ),
   ]
 );
 
