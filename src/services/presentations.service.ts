@@ -19,6 +19,7 @@ import { SUNNI_COLLEGE_PPT_SLIDES } from "../data/sunniDeck.js";
 import { AI_TRAINING_ROADSHOW_DECK_SLIDES } from "../data/aiTrainingRoadshowDeck.js";
 import { SEEMA_COLLEGE_ROADSHOW_DECK_SLIDES } from "../data/seemaRoadshowDeck.js";
 import { VGC_MANDI_ROADSHOW_DECK_SLIDES } from "../data/vgcMandiRoadshowDeck.js";
+import { ARKI_COLLEGE_ROADSHOW_DECK_SLIDES } from "../data/arkiRoadshowDeck.js";
 import { broadcastSessionEnded } from "../socket/presentation.socket";
 
 function generateSessionCode(): string {
@@ -53,6 +54,10 @@ export const presentationsService = {
 
   getVgcMandiTemplateSlides(): any[] {
     return VGC_MANDI_ROADSHOW_DECK_SLIDES;
+  },
+
+  getArkiTemplateSlides(): any[] {
+    return ARKI_COLLEGE_ROADSHOW_DECK_SLIDES;
   },
 
   async ensureFlagshipDecks(): Promise<void> {
@@ -572,6 +577,97 @@ export const presentationsService = {
           console.log(`[Presentations] Auto-synced AI Training Program Roadshow (Vallabh Government College Mandi)`);
         }
       }
+
+      // -------------------------------------------------------------
+      // 7. Government College Arki — AI Training Program Roadshow Deck
+      // -------------------------------------------------------------
+      const existingArkiRoadshow = await presentationsRepository.getPresentationById("pres_arki_roadshow");
+      let arkiCollegeId: string | null = null;
+      let arkiCollegeName = "Government College Arki";
+      try {
+        const collegesList = await collegesRepository.list();
+        let arkiCollege = collegesList.find(
+          (c) =>
+            c.slug === "govt-college-arki" ||
+            c.slug === "government-college-arki" ||
+            c.slug === "gc-arki" ||
+            c.name?.toLowerCase().includes("arki") ||
+            c.slug?.toLowerCase().includes("arki")
+        );
+        if (!arkiCollege) {
+          arkiCollege = await collegesRepository.create({
+            name: "Government College Arki",
+            shortName: "GC Arki",
+            slug: "govt-college-arki",
+            description: "Government College Arki, Solan District, Himachal Pradesh.",
+            isActive: true,
+          });
+        }
+
+        if (arkiCollege) {
+          arkiCollegeId = arkiCollege.id;
+          arkiCollegeName = arkiCollege.name;
+
+          // Ensure default branches exist
+          try {
+            const defaultBranches = [
+              { name: "Bachelor of Computer Applications (BCA)", code: "BCA" },
+              { name: "B.Sc (Computer Science / Non-Medical)", code: "BSC_NM" },
+              { name: "B.Sc (Medical)", code: "BSC_MED" },
+              { name: "Bachelor of Commerce (B.Com)", code: "BCOM" },
+              { name: "Bachelor of Arts (B.A.)", code: "BA" },
+              { name: "Bachelor of Business Administration (BBA)", code: "BBA" },
+              { name: "Post Graduate Diploma in Computer Applications (PGDCA)", code: "PGDCA" },
+              { name: "Other", code: "OTHER" },
+            ];
+            for (const br of defaultBranches) {
+              await pool.query(
+                `INSERT INTO college_branches (college_id, name, code)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (college_id, code) DO NOTHING`,
+                [arkiCollege.id, br.name, br.code]
+              );
+            }
+          } catch (brErr) {
+            // ignore
+          }
+        }
+      } catch (colErr) {
+        // ignore
+      }
+
+      if (!existingArkiRoadshow) {
+        await presentationsRepository.createPresentation({
+          id: "pres_arki_roadshow",
+          collegeId: arkiCollegeId,
+          collegeName: arkiCollegeName,
+          title: "AI Training Program Roadshow",
+          description: "27-slide industrial training cum internship roadshow presentation for Government College Arki featuring Ajay Mokta, leadership team, 90s vs 20s environment shift, 570M private job landscape, career capital, 7-stage product development cycle, cheap vs valuable skills, 100-to-4 hiring funnel, and Agentic AI boom.",
+          theme: "dark",
+          slides: ARKI_COLLEGE_ROADSHOW_DECK_SLIDES,
+          isActive: true,
+        });
+        console.log("[Presentations] Auto-seeded flagship deck: AI Training Program Roadshow (Government College Arki)");
+      } else {
+        const existingJson = JSON.stringify(existingArkiRoadshow.slides || []);
+        const targetJson = JSON.stringify(ARKI_COLLEGE_ROADSHOW_DECK_SLIDES);
+
+        if (
+          existingArkiRoadshow.collegeName !== arkiCollegeName ||
+          existingArkiRoadshow.collegeId !== arkiCollegeId ||
+          existingArkiRoadshow.title !== "AI Training Program Roadshow" ||
+          existingJson !== targetJson
+        ) {
+          await presentationsRepository.updatePresentation("pres_arki_roadshow", {
+            title: "AI Training Program Roadshow",
+            collegeId: arkiCollegeId,
+            collegeName: arkiCollegeName,
+            description: "27-slide industrial training cum internship roadshow presentation for Government College Arki featuring Ajay Mokta, leadership team, 90s vs 20s environment shift, 570M private job landscape, career capital, 7-stage product development cycle, cheap vs valuable skills, 100-to-4 hiring funnel, and Agentic AI boom.",
+            slides: ARKI_COLLEGE_ROADSHOW_DECK_SLIDES,
+          });
+          console.log(`[Presentations] Auto-synced AI Training Program Roadshow (Government College Arki)`);
+        }
+      }
     } catch (err) {
       console.warn("[Presentations] Could not auto-sync flagship decks:", err);
     }
@@ -589,7 +685,8 @@ export const presentationsService = {
       id === "pres_ai_training_roadshow" ||
       id === "pres_mlsm_sundernagar_roadshow" ||
       id === "pres_seema_rohru_roadshow" ||
-      id === "pres_vgc_mandi_roadshow"
+      id === "pres_vgc_mandi_roadshow" ||
+      id === "pres_arki_roadshow"
     ) {
       await this.ensureFlagshipDecks();
     }
@@ -651,9 +748,16 @@ export const presentationsService = {
       college.slug.toLowerCase().includes("vgc") ||
       college.slug.toLowerCase().includes("mandi");
 
+    const isArki =
+      data.title.toLowerCase().includes("arki") ||
+      college.name.toLowerCase().includes("arki") ||
+      college.slug.toLowerCase().includes("arki");
+
     const defaultSlides =
       data.slides && data.slides.length > 0
         ? data.slides
+        : isArki
+        ? ARKI_COLLEGE_ROADSHOW_DECK_SLIDES
         : isVgcMandi
         ? VGC_MANDI_ROADSHOW_DECK_SLIDES
         : isSeema
