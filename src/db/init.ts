@@ -1355,6 +1355,22 @@ export async function initializeDatabase() {
       ALTER TABLE "public"."lessons" ADD COLUMN IF NOT EXISTS "deadline_at" timestamp with time zone;
       ALTER TABLE "public"."lesson_ai_generations" ADD COLUMN IF NOT EXISTS "deadline_at" timestamp with time zone;
 
+      -- One-time idempotent 2-day deadline backfill for existing published assignments & quizzes/MCQs
+      UPDATE "public"."lessons"
+      SET "deadline_at" = NOW() + INTERVAL '2 days'
+      WHERE "status" = 'PUBLISHED'
+        AND "is_active" = true
+        AND "deadline_at" IS NULL
+        AND "created_at" < '2026-12-04T14:00:00Z'::timestamptz
+        AND "content" ~* '"(type|contentType)"\s*:\s*"(quiz|mcq|assignment|project|subjective_test|coding_test|video_test)"';
+
+      UPDATE "public"."lesson_ai_generations" g
+      SET "deadline_at" = l."deadline_at"
+      FROM "public"."lessons" l
+      WHERE g."published_lesson_id" = l."id"
+        AND g."deadline_at" IS NULL
+        AND l."deadline_at" IS NOT NULL;
+
       CREATE TABLE IF NOT EXISTS "public"."notifications" (
         "id" varchar(64) PRIMARY KEY NOT NULL,
         "user_id" varchar(50) NOT NULL,
