@@ -62,6 +62,25 @@ adminSubmissionsRouter.get(
 );
 
 adminSubmissionsRouter.get(
+  "/unified/:assignmentId/not-submitted",
+  canViewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { callerUserId, callerRoles } = extractCallerContext(req);
+    const { search, includeTestAccounts, page, limit } = req.query;
+    const result = await adminSubmissionsService.getUnifiedAssignmentNotSubmitted({
+      callerUserId,
+      callerRoles,
+      assignmentId: String(req.params.assignmentId),
+      search: search ? String(search) : undefined,
+      includeTestAccounts: String(includeTestAccounts) === "true",
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+    });
+    res.json(result);
+  })
+);
+
+adminSubmissionsRouter.get(
   "/assignment-uploads",
   canViewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
