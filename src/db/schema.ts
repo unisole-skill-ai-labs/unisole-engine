@@ -798,7 +798,6 @@ export const modules = pgTable(
     isActive: boolean("is_active").default(true).notNull(),
     unlockAt: timestamp("unlock_at", { withTimezone: true, mode: "string" }),
     lockAt: timestamp("lock_at", { withTimezone: true, mode: "string" }),
-    deadlineAt: timestamp("deadline_at", { withTimezone: true, mode: "string" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
