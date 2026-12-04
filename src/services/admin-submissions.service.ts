@@ -1091,4 +1091,121 @@ export const adminSubmissionsService = {
       totalPages: Math.max(1, Math.ceil(total / limit)),
     };
   },
+
+  async getUnifiedAssignmentNotSubmitted(params: {
+    callerUserId: string;
+    callerRoles: string[];
+    assignmentId: string;
+    search?: string;
+    includeTestAccounts?: boolean;
+    page?: number;
+    limit?: number;
+  }) {
+    const { isAdminOrManager, isMentorOnly } = getCallerScope(params.callerRoles);
+    const allowTest = isAdminOrManager && Boolean(params.includeTestAccounts);
+    const hasCa = await hasCourseAssignmentsTable();
+    const page = Math.max(1, params.page || 1);
+    const limit = Math.min(100, Math.max(1, params.limit || 25));
+    const offset = (page - 1) * limit;
+
+    const caJoinMeta = hasCa ? sql`LEFT JOIN course_assignments ca ON ca.id::text = x.aid` : sql``;
+    const metaCourseJoin = hasCa
+      ? sql`COALESCE(cm.course_id::text, ca.course_id::text)`
+      : sql`cm.course_id::text`;
+
+    const metaRes = await db.execute<any>(sql`
+      SELECT
+        ${metaCourseJoin} AS course_id
+      FROM (SELECT ${params.assignmentId}::text AS aid) x
+      LEFT JOIN lessons l ON l.id::text = x.aid
+      ${caJoinMeta}
+      LEFT JOIN LATERAL (
+        SELECT ml.module_id FROM module_lessons ml WHERE ml.lesson_id::text = l.id::text LIMIT 1
+      ) ml ON TRUE
+      LEFT JOIN modules m ON m.id::text = ml.module_id::text
+      LEFT JOIN LATERAL (
+        SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
+      ) cm ON TRUE
+      LIMIT 1
+    `);
+
+    const resolvedCourseId = metaRes.rows?.[0]?.course_id ? String(metaRes.rows[0].course_id) : "";
+    if (!resolvedCourseId) {
+      return { items: [], total: 0, page, limit, totalPages: 1 };
+    }
+
+    const notTest = allowTest ? sql`TRUE` : notTestAccountSql("u");
+    const mentorCond = isMentorOnly
+      ? sql`AND EXISTS (
+          SELECT 1 FROM mentor_mentees mm
+          JOIN mentors m ON m.id = mm.mentor_id
+          WHERE mm.mentee_id::text = u.id::text
+            AND m.user_id::text = ${params.callerUserId}
+            AND mm.status = 'ACTIVE'
+        )`
+      : sql``;
+    const searchCond =
+      params.search && params.search.trim()
+        ? sql`AND (
+            COALESCE(u.name, '') ILIKE ${`%${params.search.trim()}%`}
+            OR COALESCE(u.email, '') ILIKE ${`%${params.search.trim()}%`}
+            OR COALESCE(u.phone, '') ILIKE ${`%${params.search.trim()}%`}
+          )`
+        : sql``;
+
+    const res = await db.execute<any>(sql`
+      WITH not_submitted AS (
+        SELECT DISTINCT ON (u.id)
+          u.id AS student_id,
+          COALESCE(NULLIF(TRIM(u.name), ''), u.phone, 'Student')::text AS student_name,
+          u.email AS student_email,
+          u.phone AS student_phone,
+          e.created_at AS enrolled_at
+        FROM enrollments e
+        JOIN users u ON u.id::text = e.user_id::text
+        WHERE e.status = 'ACTIVE'
+          AND u.role = 'STUDENT'
+          AND u.is_active = true
+          AND (e.pathway_id::text = ${resolvedCourseId} OR e.item_id::text = ${resolvedCourseId})
+          AND ${notTest}
+          ${mentorCond}
+          ${searchCond}
+          AND NOT EXISTS (
+            SELECT 1 FROM submissions s
+            WHERE s.user_id::text = u.id::text
+              AND COALESCE(NULLIF(s.lesson_id, ''), NULLIF(s.assignment_id, ''))::text = ${params.assignmentId}
+              AND UPPER(COALESCE(s.type::text, 'ASSIGNMENT')) NOT IN ('QUIZ', 'MCQ')
+              AND UPPER(COALESCE(s.status::text, 'PENDING')) <> 'DRAFT'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM lesson_assignment_submissions asub
+            WHERE asub.student_id::text = u.id::text
+              AND asub.assignment_id::text = ${params.assignmentId}
+          )
+        ORDER BY u.id, e.created_at DESC
+      ),
+      counted AS (
+        SELECT *, COUNT(*) OVER()::int AS full_count FROM not_submitted
+      )
+      SELECT * FROM counted
+      ORDER BY student_name ASC
+      LIMIT ${limit} OFFSET ${offset}
+    `);
+
+    const rows = res.rows || [];
+    const total = Number(rows[0]?.full_count || 0);
+    return {
+      items: rows.map((r: any) => ({
+        studentId: r.student_id,
+        studentName: r.student_name,
+        studentEmail: r.student_email,
+        studentPhone: r.student_phone,
+        enrolledAt: r.enrolled_at,
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
+  },
 };
