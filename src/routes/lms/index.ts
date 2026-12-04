@@ -23,6 +23,7 @@ import { lmsController } from "../../controllers/lms.controller";
 import { videoController } from "../../controllers/video.controller";
 import { mentorshipController } from "../../controllers/mentorship.controller";
 import { enrollmentsController } from "../../controllers/enrollments.controller";
+import { notificationsService } from "../../services/notifications.service";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
@@ -332,6 +333,36 @@ lmsRouter.post("/submissions/:id/grade", canReviewSubmissions, validateBody({ re
 
 // Enrollments
 lmsRouter.get("/enrollments", enrollmentsController.list);
+
+// Deadline Reminder Notifications
+lmsRouter.get(
+  "/notifications",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const limit = Number(req.query.limit) || 50;
+    const data = await notificationsService.getUserNotifications(req.user!.id, limit);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/notifications/:id/read",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const updated = await notificationsService.markAsRead(req.user!.id, req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    res.json(updated);
+  })
+);
+
+lmsRouter.post(
+  "/notifications/read-all",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await notificationsService.markAllAsRead(req.user!.id);
+    res.json(result);
+  })
+);
 
 // Live Class Attendance
 lmsRouter.get(
