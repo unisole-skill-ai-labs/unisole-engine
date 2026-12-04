@@ -25,6 +25,7 @@ import { errorHandler } from "./middleware/error-handler";
 import { setupPresentationSocket } from "./socket/presentation.socket";
 import { pool, db } from "./db";
 import { initializeDatabase } from "./db/init";
+import { startDeadlineNotificationScheduler } from "./services/notifications.service";
 import { markStaleProcessingGenerationsFailed } from "./services/ai-generation.service";
 import path from "path";
 import { sql } from "drizzle-orm";
@@ -115,6 +116,7 @@ async function bootstrap() {
 
     // 1. Direct Idempotent DDL Execution (Guarantees all tables, sequences, enums, FKs, and columns exist)
     await initializeDatabase();
+    startDeadlineNotificationScheduler();
 
     try {
       const recovered = await markStaleProcessingGenerationsFailed();

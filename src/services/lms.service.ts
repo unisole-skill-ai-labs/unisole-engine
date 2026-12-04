@@ -797,6 +797,7 @@ export const lmsService = {
               position: lesPos,
               unlockAt: lesson.unlockAt || mod.unlockAt || null,
               lockAt: lesson.lockAt || mod.lockAt || null,
+              deadlineAt: lesson.deadlineAt || null,
               isLocked: isLesLocked,
               isScheduleLocked: isLesScheduleLocked,
             };
