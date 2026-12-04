@@ -9,6 +9,7 @@ import { usersRepository } from "../repositories/users.repository";
 import { leadsRepository } from "../repositories/leads.repository";
 import { collegesRepository } from "../repositories/colleges.repository";
 import { branchesRepository } from "../repositories/branches.repository";
+import { presentationsRepository } from "../repositories/presentations.repository";
 import { otpService } from "./otp.service";
 import {
   isPasswordLoginEnabled,
@@ -238,7 +239,20 @@ export const authService = {
     const isRoadshowMode =
       process.env.NODE_ENV !== "production" &&
       (process.env.ROADSHOW_MODE === "true" || process.env.ENABLE_ROADSHOW_LOGIN === "true");
-    if (!isRoadshowMode && !(body as any).internalVerified) {
+
+    let isValidPresentationSessionQr = false;
+    if (body.signupSource === "SESSION_QR" && typeof body.sessionCode === "string" && body.sessionCode.trim()) {
+      try {
+        const session = await presentationsRepository.getSessionByCode(body.sessionCode.trim());
+        if (session) {
+          isValidPresentationSessionQr = true;
+        }
+      } catch {
+        isValidPresentationSessionQr = false;
+      }
+    }
+
+    if (!isRoadshowMode && !isValidPresentationSessionQr && !(body as any).internalVerified) {
       throw new ValidationError(
         "Direct mobile login without OTP is disabled. Please verify your mobile number with an OTP."
       );
