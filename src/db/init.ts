@@ -1351,6 +1351,29 @@ export async function initializeDatabase() {
         ON "public"."auth_audit_logs" ("target_user_id");
       CREATE INDEX IF NOT EXISTS "idx_auth_audit_created"
         ON "public"."auth_audit_logs" ("created_at");
+
+      ALTER TABLE "public"."lessons" ADD COLUMN IF NOT EXISTS "deadline_at" timestamp with time zone;
+      ALTER TABLE "public"."lesson_ai_generations" ADD COLUMN IF NOT EXISTS "deadline_at" timestamp with time zone;
+
+      CREATE TABLE IF NOT EXISTS "public"."notifications" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "lesson_id" varchar(50),
+        "course_id" varchar(50),
+        "type" varchar(40) DEFAULT 'DEADLINE_REMINDER' NOT NULL,
+        "milestone" varchar(24) NOT NULL,
+        "title" varchar(200) NOT NULL,
+        "message" text NOT NULL,
+        "is_read" boolean DEFAULT false NOT NULL,
+        "read_at" timestamp with time zone,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_notifications_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_notifications_lesson" FOREIGN KEY ("lesson_id") REFERENCES "public"."lessons"("id") ON DELETE CASCADE
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_notifications_user_lesson_milestone"
+        ON "public"."notifications" ("user_id", "lesson_id", "milestone");
+      CREATE INDEX IF NOT EXISTS "idx_notifications_user_read_created"
+        ON "public"."notifications" ("user_id", "is_read", "created_at");
     `);
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {

@@ -106,6 +106,7 @@ export interface AiGenerationDto {
   allowStudentDownload: boolean;
   publishedBy: string | null;
   publishedAt: string | null;
+  deadlineAt: string | null;
   updatedBy: string | null;
   createdBy: string | null;
   createdAt: string;
@@ -132,6 +133,7 @@ function toDto(row: any): AiGenerationDto {
     allowStudentDownload: Boolean(row.allowStudentDownload),
     publishedBy: row.publishedBy || null,
     publishedAt: row.publishedAt || null,
+    deadlineAt: row.deadlineAt || null,
     updatedBy: row.updatedBy || null,
     createdBy: row.createdBy || null,
     createdAt: row.createdAt,
@@ -1044,6 +1046,7 @@ export const aiGenerationService = {
         publishedLessonId: createdLesson.id,
         publishedBy: userId || null,
         publishedAt: now,
+        deadlineAt: createdLesson.deadlineAt || null,
         updatedBy: userId || null,
         updatedAt: now,
       })
@@ -1132,6 +1135,7 @@ export const aiGenerationService = {
         allowStudentDownload: parsed.data.allowStudentDownload,
         publishedBy: userId || null,
         publishedAt: now,
+        deadlineAt: createdLesson.deadlineAt || null,
         updatedBy: userId || null,
         updatedAt: now,
       })
