@@ -317,6 +317,7 @@ export const modulesRepository = {
           status: lessons.status,
           unlockAt: lessons.unlockAt,
           lockAt: lessons.lockAt,
+          deadlineAt: lessons.deadlineAt,
           content: lessons.content,
           description: lessons.description,
         })

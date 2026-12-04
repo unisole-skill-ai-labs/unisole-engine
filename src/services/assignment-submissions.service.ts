@@ -84,8 +84,11 @@ const DOC_CODE_EXTS = new Set([
   ".pdf", ".txt", ".md",
   ".py", ".js", ".ts", ".jsx", ".tsx",
   ".java", ".c", ".cpp", ".cs", ".go", ".rs",
-  ".php", ".rb", ".sql", ".html", ".css", ".json", ".zip",
+  ".php", ".rb", ".sql", ".html", ".css", ".json",
 ]);
+
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov"]);
 
@@ -115,12 +118,19 @@ export function validateSubmissionFile(
     }
     return { ok: true, maxFileBytes: MAX_VIDEO_BYTES };
   }
+  if (IMAGE_EXTS.has(ext)) {
+    const normMime = (mimeType || "").toLowerCase().split(";")[0].trim();
+    if (normMime && !IMAGE_MIMES.has(normMime) && normMime !== "application/octet-stream") {
+      return { ok: false, error: `Invalid MIME type "${normMime}" for image ${ext}.` };
+    }
+    return { ok: true, maxFileBytes: MAX_DOC_CODE_BYTES };
+  }
   if (DOC_CODE_EXTS.has(ext)) {
     return { ok: true, maxFileBytes: MAX_DOC_CODE_BYTES };
   }
   return {
     ok: false,
-    error: `File type "${ext}" is not allowed. Allowed: documents/code (.pdf, .txt, .md, code, .zip) and short videos (.mp4, .webm, .mov).`,
+    error: `File type "${ext}" is not allowed. Allowed: images (.png, .jpg, .jpeg, .webp, .gif), documents/code (.pdf, .txt, .md, code files), and videos (.mp4, .webm, .mov). Archives (.zip) and executables (.exe) are not allowed.`,
   };
 }
 
@@ -135,7 +145,11 @@ function guessCanonicalMime(originalName: string, fallbackMime: string): string 
     ".css": "text/css",
     ".js": "text/javascript",
     ".ts": "text/typescript",
-    ".zip": "application/zip",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",

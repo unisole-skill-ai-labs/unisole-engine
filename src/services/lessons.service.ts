@@ -3,14 +3,42 @@ import { Lesson, NewLesson } from "../db/schema";
 import { NotFoundError, ValidationError, ConflictError } from "../errors";
 import { appCache } from "../utils/cache";
 
+const DEADLINE_ACTIVITY_TYPES = new Set([
+  "quiz",
+  "mcq",
+  "assignment",
+  "project",
+  "subjective_test",
+  "coding_test",
+  "video_test",
+]);
+
+function isDeadlineActivityContent(rawContent: unknown): boolean {
+  if (typeof rawContent !== "string" || !rawContent.trim().startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(rawContent);
+    const t = String(parsed?.type || parsed?.contentType || "").toLowerCase();
+    return DEADLINE_ACTIVITY_TYPES.has(t);
+  } catch {
+    return false;
+  }
+}
+
 export function buildValidatedNewLesson(body: Record<string, unknown>): Omit<NewLesson, "id"> {
-  const { title, slug, description, content, videoUrl, durationMinutes, unlockAt, lockAt } = body as any;
+  const { title, slug, description, content, videoUrl, durationMinutes, unlockAt, lockAt, deadlineAt } = body as any;
   if (!title || !slug) throw new ValidationError("title and slug are required");
 
   const unlockDate = unlockAt ? new Date(unlockAt) : null;
   const lockDate = lockAt ? new Date(lockAt) : null;
   if (unlockDate && lockDate && lockDate.getTime() <= unlockDate.getTime()) {
     throw new ValidationError("lockAt must be strictly after unlockAt");
+  }
+
+  let resolvedDeadline: string | null = null;
+  if (deadlineAt !== undefined) {
+    resolvedDeadline = deadlineAt ? new Date(deadlineAt).toISOString() : null;
+  } else if (isDeadlineActivityContent(content)) {
+    resolvedDeadline = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
   }
 
   return {
@@ -22,6 +50,7 @@ export function buildValidatedNewLesson(body: Record<string, unknown>): Omit<New
     durationMinutes: durationMinutes ? Number(durationMinutes) : null,
     unlockAt: unlockDate ? unlockDate.toISOString() : null,
     lockAt: lockDate ? lockDate.toISOString() : null,
+    deadlineAt: resolvedDeadline,
     status: "PUBLISHED",
   };
 }
@@ -64,6 +93,11 @@ export const lessonsService = {
     if (body.durationMinutes !== undefined) data.durationMinutes = Number(body.durationMinutes);
     if (body.unlockAt !== undefined) data.unlockAt = body.unlockAt ? new Date(body.unlockAt as string).toISOString() : null;
     if (body.lockAt !== undefined) data.lockAt = body.lockAt ? new Date(body.lockAt as string).toISOString() : null;
+    if (body.deadlineAt !== undefined) {
+      data.deadlineAt = body.deadlineAt ? new Date(body.deadlineAt as string).toISOString() : null;
+    } else if (!existing.deadlineAt && isDeadlineActivityContent(body.content)) {
+      data.deadlineAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    }
 
     // Server-side validation: lockAt must be strictly after unlockAt
     const effectiveUnlockStr = data.unlockAt !== undefined ? data.unlockAt : existing.unlockAt;

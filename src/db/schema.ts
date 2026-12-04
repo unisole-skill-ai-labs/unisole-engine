@@ -873,6 +873,7 @@ export const lessons = pgTable(
     isActive: boolean("is_active").default(true).notNull(),
     unlockAt: timestamp("unlock_at", { withTimezone: true, mode: "string" }),
     lockAt: timestamp("lock_at", { withTimezone: true, mode: "string" }),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true, mode: "string" }),
     assignmentAttachment: jsonb("assignment_attachment"),
     lessonResources: jsonb("lesson_resources").default([]).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
@@ -2515,6 +2516,7 @@ export const lessonAiGenerations = pgTable(
     allowStudentDownload: boolean("allow_student_download").default(false).notNull(),
     publishedBy: varchar("published_by", { length: 64 }),
     publishedAt: timestamp("published_at", { withTimezone: true, mode: "string" }),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true, mode: "string" }),
     updatedBy: varchar("updated_by", { length: 64 }),
     deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
     createdBy: varchar("created_by", { length: 64 }),
@@ -2584,6 +2586,47 @@ export const authAuditLogs = pgTable(
   (table) => [
     index("idx_auth_audit_target").using("btree", table.targetUserId.asc().nullsLast()),
     index("idx_auth_audit_created").using("btree", table.createdAt.asc().nullsLast()),
+  ]
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }),
+    courseId: varchar("course_id", { length: 50 }),
+    type: varchar({ length: 40 }).default("DEADLINE_REMINDER").notNull(),
+    milestone: varchar({ length: 24 }).notNull(),
+    title: varchar({ length: 200 }).notNull(),
+    message: text().notNull(),
+    isRead: boolean("is_read").default(false).notNull(),
+    readAt: timestamp("read_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_notifications_user_lesson_milestone").on(
+      table.userId,
+      table.lessonId,
+      table.milestone
+    ),
+    index("idx_notifications_user_read_created").on(
+      table.userId,
+      table.isRead,
+      table.createdAt
+    ),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_notifications_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.lessonId],
+      foreignColumns: [lessons.id],
+      name: "fk_notifications_lesson",
+    }).onDelete("cascade"),
   ]
 );
 
