@@ -839,7 +839,29 @@ export const adminSubmissionsService = {
           COUNT(*)::int AS total_submissions,
           SUM(CASE WHEN u.is_pending THEN 1 ELSE 0 END)::int AS pending_count,
           SUM(CASE WHEN NOT u.is_pending THEN 1 ELSE 0 END)::int AS reviewed_count,
-          MAX(u.submitted_at) AS latest_submitted_at
+          MAX(u.submitted_at) AS latest_submitted_at,
+          (
+            SELECT COUNT(DISTINCT e.user_id)::int
+            FROM enrollments e
+            JOIN users eu ON eu.id = e.user_id
+            WHERE e.status = 'ACTIVE'
+              AND eu.role = 'STUDENT'
+              AND eu.is_active = true
+              AND ${notTestAccountSql("eu")}
+              AND COALESCE(c.id::text, u.s_course_id, '') <> ''
+              AND (
+                e.pathway_id::text = COALESCE(c.id::text, u.s_course_id, '')
+                OR e.item_id::text = COALESCE(c.id::text, u.s_course_id, '')
+              )
+              ${isMentorOnly ? sql`AND EXISTS (
+                SELECT 1 FROM mentor_mentees mm
+                JOIN mentors m ON m.id = mm.mentor_id
+                WHERE mm.mentee_id::text = e.user_id::text
+                  AND m.user_id::text = ${params.callerUserId}
+                  AND mm.status = 'ACTIVE'
+              )` : sql``}
+          ) AS total_students,
+          MAX(l.deadline_at) AS deadline_at
         FROM unified u
         LEFT JOIN lessons l ON l.id::text = u.aid
         ${caJoinSql}
@@ -875,6 +897,8 @@ export const adminSubmissionsService = {
         courseTitle: r.course_title || null,
         moduleTitle: r.module_title || null,
         totalSubmissions: Number(r.total_submissions || 0),
+        totalStudents: Number(r.total_students || 0),
+        deadlineAt: r.deadline_at || null,
         pendingCount: Number(r.pending_count || 0),
         reviewedCount: Number(r.reviewed_count || 0),
         latestSubmittedAt: r.latest_submitted_at,
