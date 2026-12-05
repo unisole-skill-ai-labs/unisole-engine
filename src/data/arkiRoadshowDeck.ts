@@ -544,8 +544,8 @@ export const ARKI_COLLEGE_ROADSHOW_DECK_SLIDES = [
         desc: "Classes will be held online on evenings and weekends with recorded sessions available 24/7.",
       },
       {
-        title: "Starts in November",
-        desc: "Your batch will start from November after your examination finishes.",
+        title: "Classes Already Started",
+        desc: "Our classes have already started — you can join now.",
       },
       {
         title: "Campus Project Implementation",
@@ -553,7 +553,7 @@ export const ARKI_COLLEGE_ROADSHOW_DECK_SLIDES = [
       },
     ],
     maxBuildSteps: 3,
-    notes: "Online classes. Batch starts Nov after exams. If 20+ students from Government College Arki, offline weekend project sessions at your campus.",
+    notes: "Online classes. Classes already started. If 20+ students from Government College Arki, offline weekend project sessions at your campus.",
   },
 
   // =========================================================================
