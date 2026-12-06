@@ -338,6 +338,15 @@ lmsRouter.get("/mentor/cockpit", lmsController.getMentorCockpit);
 // Course Assignments Studio (Practice vs Test)
 lmsRouter.get("/assignments", lmsController.getAssignments);
 lmsRouter.get(
+  "/assignments/doubts/admin",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const status = typeof req.query.status === "string" ? req.query.status.toUpperCase() : undefined;
+    const doubts = await assignmentDoubtsService.listAllDoubts(status);
+    res.json({ doubts });
+  })
+);
+lmsRouter.get(
   "/assignments/:lessonId/doubts",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const doubts = await assignmentDoubtsService.listMyDoubts(req.user!.id, req.params.lessonId);
