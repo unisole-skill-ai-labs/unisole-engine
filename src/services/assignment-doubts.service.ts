@@ -16,6 +16,7 @@ export interface AssignmentDoubtRecord {
   updatedAt: string;
   studentName?: string | null;
   studentPhone?: string | null;
+  lessonTitle?: string | null;
 }
 
 function normalizeQuestionNumbers(raw: unknown): number[] {
@@ -116,6 +117,38 @@ export const assignmentDoubtsService = {
        WHERE d.lesson_id = $1
        ORDER BY d.created_at DESC`,
       [lessonId]
+    );
+    return res.rows;
+  },
+
+  async listAllDoubts(status?: string): Promise<AssignmentDoubtRecord[]> {
+    const cleanStatus =
+      status === "OPEN" || status === "RESOLVED" ? status : null;
+    const res = await pool.query<AssignmentDoubtRecord>(
+      `SELECT
+         d.id,
+         d.user_id AS "userId",
+         u.name AS "studentName",
+         u.phone AS "studentPhone",
+         d.lesson_id AS "lessonId",
+         l.title AS "lessonTitle",
+         d.course_id AS "courseId",
+         d.question_numbers AS "questionNumbers",
+         d.doubt_text AS "doubtText",
+         d.status,
+         d.admin_reply AS "adminReply",
+         d.resolved_at AS "resolvedAt",
+         d.created_at AS "createdAt",
+         d.updated_at AS "updatedAt"
+       FROM public.assignment_doubts d
+       JOIN public.users u ON u.id = d.user_id
+       LEFT JOIN public.lessons l ON l.id = d.lesson_id
+       WHERE ($1::text IS NULL OR d.status = $1)
+       ORDER BY
+         CASE WHEN d.status = 'OPEN' THEN 0 ELSE 1 END,
+         d.created_at DESC
+       LIMIT 200`,
+      [cleanStatus]
     );
     return res.rows;
   },
