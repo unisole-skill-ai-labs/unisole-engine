@@ -7,6 +7,7 @@ import { lessonResourcesService } from "../../services/lesson-resources.service"
 import { isAiFeaturesEnabled } from "../../services/transcript.service";
 import { lmsService } from "../../services/lms.service";
 import { aiGenerationService } from "../../services/ai-generation.service";
+import { lessonRagService } from "../../services/lesson-rag.service";
 import { smartboardService } from "../../services/smartboard.service";
 import {
   assignmentSubmissionsService,
@@ -27,6 +28,7 @@ import { notificationsService } from "../../services/notifications.service";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
+import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -41,6 +43,15 @@ const submissionUploadLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many submission upload requests, please try again shortly." },
+});
+
+const askAiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 25,
+  keyGenerator: (req: any) => req.user?.id || req.ip || "anon",
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many Ask Unisole AI requests, please wait a moment." },
 });
 
 // Signed HLS playlist delivery (authenticated via short-lived playJwt ?token= query param)
@@ -149,6 +160,63 @@ lmsRouter.get(
     const studyAids = await aiGenerationService.getPublishedStudentStudyAids(req.params.id);
     res.setHeader("Cache-Control", "private, max-age=60");
     res.json(studyAids);
+  })
+);
+
+lmsRouter.get(
+  "/lessons/:id/ask-ai/status",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = extractUserRoles(req.user);
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+
+    const status = await lessonRagService.getLessonAskStatus(req.params.id);
+    res.setHeader("Cache-Control", "private, max-age=30");
+    res.json(status);
+  })
+);
+
+lmsRouter.post(
+  "/lessons/:id/ask-ai",
+  askAiLimiter,
+  validateBody({ required: ["question"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = extractUserRoles(req.user);
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+
+    const rawHistory = Array.isArray(req.body.history) ? req.body.history : [];
+    const history = rawHistory
+      .filter(
+        (h: any) =>
+          h &&
+          (h.role === "user" || h.role === "assistant") &&
+          typeof h.content === "string" &&
+          h.content.trim().length > 0
+      )
+      .slice(-6)
+      .map((h: any) => ({ role: h.role, content: String(h.content) }));
+
+    const result = await lessonRagService.askAboutLesson({
+      lessonId: req.params.id,
+      question: String(req.body.question || ""),
+      history,
+    });
+    res.json(result);
   })
 );
 
@@ -269,6 +337,45 @@ lmsRouter.get("/mentor/cockpit", lmsController.getMentorCockpit);
 
 // Course Assignments Studio (Practice vs Test)
 lmsRouter.get("/assignments", lmsController.getAssignments);
+lmsRouter.get(
+  "/assignments/:lessonId/doubts",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listMyDoubts(req.user!.id, req.params.lessonId);
+    res.json({ doubts });
+  })
+);
+lmsRouter.post(
+  "/assignments/:lessonId/doubts",
+  validateBody({ required: ["questionNumbers", "doubtText"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.createDoubt(
+      req.user!.id,
+      req.params.lessonId,
+      req.body
+    );
+    res.status(201).json({ doubt });
+  })
+);
+lmsRouter.get(
+  "/assignments/:lessonId/doubts/all",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listLessonDoubts(req.params.lessonId);
+    res.json({ doubts });
+  })
+);
+lmsRouter.patch(
+  "/assignments/doubts/:doubtId",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.resolveDoubt(req.params.doubtId, req.body);
+    if (!doubt) {
+      res.status(404).json({ error: "Doubt not found" });
+      return;
+    }
+    res.json({ doubt });
+  })
+);
 lmsRouter.post("/assignments", validateBody({ required: ["title", "category", "type"] }), lmsController.createAssignment);
 lmsRouter.post("/assignments/submit", validateBody({ required: ["assignmentId"] }), lmsController.submitAssessmentTask);
 lmsRouter.get(

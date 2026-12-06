@@ -15,6 +15,7 @@ import { lmsRouter } from "./routes/lms";
 import { publicRouter } from "./routes/public";
 import { webhooksRouter } from "./routes/webhooks";
 import { iaptRouter } from "./routes/iapt";
+import { internshipRouter } from "./routes/internship";
 import { workshopRouter } from "./routes/workshop";
 import { surveysPublicRouter } from "./routes/surveys";
 import { ordersRouter } from "./routes/orders";
@@ -98,6 +99,8 @@ app.use("/api/payments", paymentsRouter);
 app.use("/api/webhooks", webhooksRouter);
 app.use("/api/iapt", iaptRouter);
 app.use("/api/v1/iapt", iaptRouter);
+app.use("/api/internship", internshipRouter);
+app.use("/api/v1/internship", internshipRouter);
 app.use("/api/workshop", workshopRouter);
 app.use("/api/public/workshop", workshopRouter);
 app.use("/api/surveys", surveysPublicRouter);
@@ -108,6 +111,9 @@ app.use(notFound);
 app.use(errorHandler);
 
 async function bootstrap() {
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_MOCK_OTP === "true") {
+    console.warn("[SECURITY] ALLOW_MOCK_OTP is set in production and is completely ignored.");
+  }
   try {
     const res = await pool.query("SELECT 1 as connected");
     if (res.rows?.[0]?.connected) {

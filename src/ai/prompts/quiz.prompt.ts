@@ -32,6 +32,7 @@ export function buildQuizPrompt(params: {
     '- "options": array of exactly 4 distinct non-empty answer choices',
     '- "correctOptionIndex": integer 0, 1, 2, or 3',
     '- "explanation": concise technical explanation of why the answer is correct (no meta-references to the lecture)',
+    '- "optionExplanations": array of 4 concise strings (index 0..3) explaining why each corresponding option is right or wrong',
     '- "difficulty": "easy", "medium", or "hard"',
     '- "sourceTimestampSec": optional integer seconds if inferable, or null',
     '- "sourceQuote": optional short quote from transcript, or null',

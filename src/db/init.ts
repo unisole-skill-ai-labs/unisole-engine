@@ -1,4 +1,5 @@
 import { pool, db } from "../db";
+import { seedProgramsAndStreams } from "./seed-programs";
 import path from "path";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { studentSurveySchema } from "../constants/defaultSurvey";
@@ -1409,7 +1410,115 @@ export async function initializeDatabase() {
         ON "public"."notifications" ("user_id", "lesson_id", "milestone");
       CREATE INDEX IF NOT EXISTS "idx_notifications_user_read_created"
         ON "public"."notifications" ("user_id", "is_read", "created_at");
+
+      CREATE TABLE IF NOT EXISTS "public"."programs" (
+        "id" varchar(50) PRIMARY KEY NOT NULL,
+        "code" varchar(30) NOT NULL,
+        "name" varchar(100) NOT NULL,
+        "aliases" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "sort_order" integer DEFAULT 0 NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_programs_code" UNIQUE ("code")
+      );
+      CREATE INDEX IF NOT EXISTS "idx_programs_active_sort"
+        ON "public"."programs" ("is_active", "sort_order");
+
+      CREATE TABLE IF NOT EXISTS "public"."program_streams" (
+        "id" varchar(50) PRIMARY KEY NOT NULL,
+        "program_id" varchar(50) NOT NULL,
+        "name" varchar(120) NOT NULL,
+        "aliases" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "sort_order" integer DEFAULT 0 NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_program_streams_program_name" UNIQUE ("program_id", "name"),
+        CONSTRAINT "fk_program_streams_program" FOREIGN KEY ("program_id") REFERENCES "public"."programs"("id") ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "idx_program_streams_program_active"
+        ON "public"."program_streams" ("program_id", "is_active", "sort_order");
+
+      CREATE TABLE IF NOT EXISTS "public"."internship_registrations" (
+        "id" uuid DEFAULT gen_random_uuid() PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "college_id" varchar(50),
+        "college_name" varchar(200) NOT NULL,
+        "program_id" varchar(50),
+        "program_name" varchar(150) NOT NULL,
+        "stream_id" varchar(50),
+        "stream_name" varchar(150),
+        "year_of_study" smallint NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_internship_reg_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_reg_college" FOREIGN KEY ("college_id") REFERENCES "public"."colleges"("id") ON DELETE SET NULL,
+        CONSTRAINT "fk_internship_reg_program" FOREIGN KEY ("program_id") REFERENCES "public"."programs"("id") ON DELETE SET NULL,
+        CONSTRAINT "fk_internship_reg_stream" FOREIGN KEY ("stream_id") REFERENCES "public"."program_streams"("id") ON DELETE SET NULL,
+        CONSTRAINT "chk_internship_year_of_study" CHECK (year_of_study >= 0 AND year_of_study <= 6),
+        CONSTRAINT "chk_internship_college_name" CHECK (college_id IS NOT NULL OR (length(trim(college_name)) BETWEEN 2 AND 150)),
+        CONSTRAINT "chk_internship_program_name" CHECK (program_id IS NOT NULL OR (length(trim(program_name)) BETWEEN 2 AND 150))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS "uq_internship_registrations_user"
+        ON "public"."internship_registrations" ("user_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_reg_college"
+        ON "public"."internship_registrations" ("college_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_reg_program"
+        ON "public"."internship_registrations" ("program_id");
+
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "program_id" varchar(50);
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "stream_id" varchar(50);
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "year_of_study" smallint;
+      ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "program_source" varchar(30);
+      CREATE INDEX IF NOT EXISTS "idx_users_college_id" ON "public"."users" ("college_id");
+      CREATE INDEX IF NOT EXISTS "idx_users_program_id" ON "public"."users" ("program_id");
+
+      DO $$ BEGIN
+        ALTER TABLE "public"."users" ADD CONSTRAINT "fk_users_college" FOREIGN KEY ("college_id") REFERENCES "public"."colleges"("id") ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      DO $$ BEGIN
+        ALTER TABLE "public"."users" ADD CONSTRAINT "fk_users_program" FOREIGN KEY ("program_id") REFERENCES "public"."programs"("id") ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      DO $$ BEGIN
+        ALTER TABLE "public"."users" ADD CONSTRAINT "fk_users_stream" FOREIGN KEY ("stream_id") REFERENCES "public"."program_streams"("id") ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      DO $$ BEGIN
+        ALTER TABLE "public"."users" ADD CONSTRAINT "chk_users_year_of_study" CHECK (year_of_study IS NULL OR (year_of_study >= 0 AND year_of_study <= 6));
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+      ALTER TABLE "public"."branches" ADD COLUMN IF NOT EXISTS "program_id" varchar(50);
+      ALTER TABLE "public"."branches" ADD COLUMN IF NOT EXISTS "stream_id" varchar(50);
+      ALTER TABLE "public"."branches" ADD COLUMN IF NOT EXISTS "program_source" varchar(30);
+      CREATE INDEX IF NOT EXISTS "idx_branches_program_id" ON "public"."branches" ("program_id");
+      DO $$ BEGIN
+        ALTER TABLE "public"."branches" ADD CONSTRAINT "fk_branches_program" FOREIGN KEY ("program_id") REFERENCES "public"."programs"("id") ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      DO $$ BEGIN
+        ALTER TABLE "public"."branches" ADD CONSTRAINT "fk_branches_stream" FOREIGN KEY ("stream_id") REFERENCES "public"."program_streams"("id") ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+      CREATE TABLE IF NOT EXISTS "public"."assignment_doubts" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "lesson_id" varchar(50) NOT NULL,
+        "course_id" varchar(50),
+        "question_numbers" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "doubt_text" text NOT NULL,
+        "status" varchar(24) DEFAULT 'OPEN' NOT NULL,
+        "admin_reply" text,
+        "resolved_at" timestamp with time zone,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_assignment_doubts_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "idx_assignment_doubts_user_lesson"
+        ON "public"."assignment_doubts" ("user_id", "lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_assignment_doubts_lesson"
+        ON "public"."assignment_doubts" ("lesson_id", "created_at" DESC);
     `);
+
+    await seedProgramsAndStreams();
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
       await execSqlSafe("backfill_legacy_lesson_types", LEGACY_BACKFILL_UPDATE_SQL);
