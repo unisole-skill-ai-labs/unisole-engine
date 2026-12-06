@@ -23,7 +23,7 @@ function normalizeQuestionNumbers(raw: unknown): number[] {
   if (!Array.isArray(raw)) return [];
   const nums = raw
     .map((v) => Number(v))
-    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 200);
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 100);
   return Array.from(new Set(nums)).sort((a, b) => a - b);
 }
 
