@@ -54,3 +54,4 @@ adminCertificatesRouter.get(
     res.json(qr);
   })
 );
+
