@@ -7,6 +7,7 @@ import { lessonResourcesService } from "../../services/lesson-resources.service"
 import { isAiFeaturesEnabled } from "../../services/transcript.service";
 import { lmsService } from "../../services/lms.service";
 import { aiGenerationService } from "../../services/ai-generation.service";
+import { lessonRagService } from "../../services/lesson-rag.service";
 import { smartboardService } from "../../services/smartboard.service";
 import {
   assignmentSubmissionsService,
@@ -42,6 +43,15 @@ const submissionUploadLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many submission upload requests, please try again shortly." },
+});
+
+const askAiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 25,
+  keyGenerator: (req: any) => req.user?.id || req.ip || "anon",
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many Ask Unisole AI requests, please wait a moment." },
 });
 
 // Signed HLS playlist delivery (authenticated via short-lived playJwt ?token= query param)
@@ -150,6 +160,63 @@ lmsRouter.get(
     const studyAids = await aiGenerationService.getPublishedStudentStudyAids(req.params.id);
     res.setHeader("Cache-Control", "private, max-age=60");
     res.json(studyAids);
+  })
+);
+
+lmsRouter.get(
+  "/lessons/:id/ask-ai/status",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = extractUserRoles(req.user);
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+
+    const status = await lessonRagService.getLessonAskStatus(req.params.id);
+    res.setHeader("Cache-Control", "private, max-age=30");
+    res.json(status);
+  })
+);
+
+lmsRouter.post(
+  "/lessons/:id/ask-ai",
+  askAiLimiter,
+  validateBody({ required: ["question"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (!isAiFeaturesEnabled()) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const userId = req.user!.id;
+    const userRoles = extractUserRoles(req.user);
+    const isStaffOrMentor = userRoles.some((r) =>
+      ["ADMIN", "SUPER_ADMIN", "MENTOR", "MEMBER", "COURSE_MANAGER", "PROGRAM_MANAGER"].includes(r)
+    );
+    await lmsService.getLessonContent(userId, req.params.id, isStaffOrMentor);
+
+    const rawHistory = Array.isArray(req.body.history) ? req.body.history : [];
+    const history = rawHistory
+      .filter(
+        (h: any) =>
+          h &&
+          (h.role === "user" || h.role === "assistant") &&
+          typeof h.content === "string" &&
+          h.content.trim().length > 0
+      )
+      .slice(-6)
+      .map((h: any) => ({ role: h.role, content: String(h.content) }));
+
+    const result = await lessonRagService.askAboutLesson({
+      lessonId: req.params.id,
+      question: String(req.body.question || ""),
+      history,
+    });
+    res.json(result);
   })
 );
 
