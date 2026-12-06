@@ -27,6 +27,7 @@ import { notificationsService } from "../../services/notifications.service";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
+import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -269,6 +270,45 @@ lmsRouter.get("/mentor/cockpit", lmsController.getMentorCockpit);
 
 // Course Assignments Studio (Practice vs Test)
 lmsRouter.get("/assignments", lmsController.getAssignments);
+lmsRouter.get(
+  "/assignments/:lessonId/doubts",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listMyDoubts(req.user!.id, req.params.lessonId);
+    res.json({ doubts });
+  })
+);
+lmsRouter.post(
+  "/assignments/:lessonId/doubts",
+  validateBody({ required: ["questionNumbers", "doubtText"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.createDoubt(
+      req.user!.id,
+      req.params.lessonId,
+      req.body
+    );
+    res.status(201).json({ doubt });
+  })
+);
+lmsRouter.get(
+  "/assignments/:lessonId/doubts/all",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listLessonDoubts(req.params.lessonId);
+    res.json({ doubts });
+  })
+);
+lmsRouter.patch(
+  "/assignments/doubts/:doubtId",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.resolveDoubt(req.params.doubtId, req.body);
+    if (!doubt) {
+      res.status(404).json({ error: "Doubt not found" });
+      return;
+    }
+    res.json({ doubt });
+  })
+);
 lmsRouter.post("/assignments", validateBody({ required: ["title", "category", "type"] }), lmsController.createAssignment);
 lmsRouter.post("/assignments/submit", validateBody({ required: ["assignmentId"] }), lmsController.submitAssessmentTask);
 lmsRouter.get(
