@@ -2630,6 +2630,30 @@ export const notifications = pgTable(
   ]
 );
 
+export const certificates = pgTable(
+  "certificates",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    certificateNumber: varchar("certificate_number", { length: 80 }).notNull(),
+    recipientName: varchar("recipient_name", { length: 200 }).notNull(),
+    description: text().notNull(),
+    programName: varchar("program_name", { length: 200 }),
+    issuedAt: varchar("issued_at", { length: 32 }),
+    status: varchar({ length: 24 }).default("ACTIVE").notNull(),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_certificates_number").on(table.certificateNumber),
+    index("idx_certificates_number").using("btree", table.certificateNumber.asc().nullsLast()),
+  ]
+);
+
 // ============================================================
 // ENUM TYPE ALIASES
 // ============================================================
