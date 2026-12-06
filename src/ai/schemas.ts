@@ -46,6 +46,7 @@ export const QuizQuestionSchema = z
       ),
     correctOptionIndex: z.number().int().min(0).max(3),
     explanation: safeText(3, 2000),
+    optionExplanations: z.array(safeText(2, 500)).length(4).optional(),
     difficulty: QuizDifficultySchema.default("medium"),
     sourceTimestampSec: z.number().int().min(0).nullable().optional(),
     sourceQuote: safeText(0, 500).nullable().optional(),

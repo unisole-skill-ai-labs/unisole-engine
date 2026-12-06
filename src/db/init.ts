@@ -1497,6 +1497,25 @@ export async function initializeDatabase() {
       DO $$ BEGIN
         ALTER TABLE "public"."branches" ADD CONSTRAINT "fk_branches_stream" FOREIGN KEY ("stream_id") REFERENCES "public"."program_streams"("id") ON DELETE SET NULL;
       EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+      CREATE TABLE IF NOT EXISTS "public"."assignment_doubts" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "lesson_id" varchar(50) NOT NULL,
+        "course_id" varchar(50),
+        "question_numbers" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "doubt_text" text NOT NULL,
+        "status" varchar(24) DEFAULT 'OPEN' NOT NULL,
+        "admin_reply" text,
+        "resolved_at" timestamp with time zone,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_assignment_doubts_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "idx_assignment_doubts_user_lesson"
+        ON "public"."assignment_doubts" ("user_id", "lesson_id", "created_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_assignment_doubts_lesson"
+        ON "public"."assignment_doubts" ("lesson_id", "created_at" DESC);
     `);
 
     await seedProgramsAndStreams();

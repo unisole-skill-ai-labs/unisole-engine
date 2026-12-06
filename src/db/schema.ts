@@ -2694,7 +2694,6 @@ export const certificates = pgTable(
     index("idx_certificates_number").using("btree", table.certificateNumber.asc().nullsLast()),
   ]
 );
-
 // ============================================================
 // 3c. CANONICAL PROGRAMS, STREAMS & INTERNSHIP REGISTRATIONS
 // ============================================================
@@ -2828,5 +2827,40 @@ export type LeadSource =
   | "MANUAL_IMPORT"
   | "OTHER"
   | "SURVEY";
+
+export const assignmentDoubts = pgTable(
+  "assignment_doubts",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    lessonId: varchar("lesson_id", { length: 50 }).notNull(),
+    courseId: varchar("course_id", { length: 50 }),
+    questionNumbers: jsonb("question_numbers").$type<number[]>().default(sql`'[]'::jsonb`).notNull(),
+    doubtText: text("doubt_text").notNull(),
+    status: varchar({ length: 24 }).default("OPEN").notNull(),
+    adminReply: text("admin_reply"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_assignment_doubts_user_lesson").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.lessonId.asc().nullsLast(),
+      table.createdAt.desc().nullsLast()
+    ),
+    index("idx_assignment_doubts_lesson").using(
+      "btree",
+      table.lessonId.asc().nullsLast(),
+      table.createdAt.desc().nullsLast()
+    ),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_assignment_doubts_user",
+    }).onDelete("cascade"),
+  ]
+);
 
 
