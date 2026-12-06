@@ -29,6 +29,7 @@ import { adminSubmissionsRouter } from "./submissions";
 import { adminVideosGlobalRouter } from "./videos";
 import { adminAiStatusRouter } from "./ai-content";
 import { adminAttendanceRouter } from "./attendance";
+import { adminCertificatesRouter } from "./certificates";
 
 export const adminRouter: Router = Router();
 
@@ -68,6 +69,7 @@ adminRouter.use("/videos", adminVideosGlobalRouter);
 adminRouter.use("/ai", adminAiStatusRouter);
 adminRouter.use("/enrollments", adminEnrollmentsRouter);
 adminRouter.use("/attendance", adminAttendanceRouter);
+adminRouter.use("/certificates", adminCertificatesRouter);
 adminRouter.use("/submissions", adminSubmissionsRouter);
 adminRouter.use("/presentations", adminPresentationsRouter);
 adminRouter.use("/surveys", adminSurveysRouter);
