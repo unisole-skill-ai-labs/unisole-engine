@@ -1273,6 +1273,25 @@ export async function initializeDatabase() {
         ON "public"."lesson_ai_audit_logs" ("generation_id");
     `);
 
+    // 18d. Certificates Verification Registry
+    await execSqlSafe("certificates_table", `
+      CREATE TABLE IF NOT EXISTS "public"."certificates" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "certificate_number" varchar(80) NOT NULL,
+        "recipient_name" varchar(200) NOT NULL,
+        "description" text NOT NULL,
+        "program_name" varchar(200),
+        "issued_at" varchar(32),
+        "status" varchar(24) DEFAULT 'ACTIVE' NOT NULL,
+        "created_by" varchar(64),
+        "created_at" timestamptz DEFAULT now() NOT NULL,
+        "updated_at" timestamptz DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_certificates_number" UNIQUE ("certificate_number")
+      );
+      CREATE INDEX IF NOT EXISTS "idx_certificates_number"
+        ON "public"."certificates" (UPPER("certificate_number"));
+    `);
+
     // 18a. Live Class Attendance Sessions & Records
     await execSqlSafe("live_attendance_tables", `
       CREATE TABLE IF NOT EXISTS "public"."live_attendance_sessions" (

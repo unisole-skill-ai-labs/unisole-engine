@@ -31,3 +31,11 @@ playwright-report
 scratch
 tmp
 output.txt
+# Platform modules: never ship local installs, runtime data or secrets
+modules/*/node_modules
+modules/*/data
+modules/*/logs
+modules/*/.env
+modules/*/.env.*
+modules/*/Dockerfile
+modules/*/.dockerignore
