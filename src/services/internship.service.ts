@@ -25,9 +25,7 @@ export const YEAR_OF_STUDY_OPTIONS = [
   { value: 2, label: "2nd Year" },
   { value: 3, label: "3rd Year" },
   { value: 4, label: "4th Year" },
-  { value: 5, label: "5th Year" },
-  { value: 6, label: "6th Year" },
-  { value: 0, label: "Passed out" },
+  { value: 0, label: "Other" },
 ] as const;
 
 export const internshipService = {
