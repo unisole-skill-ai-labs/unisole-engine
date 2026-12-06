@@ -164,9 +164,9 @@ export const assignmentDoubtsService = {
     const res = await pool.query<AssignmentDoubtRecord>(
       `UPDATE public.assignment_doubts
        SET
-         status = $2,
-         admin_reply = COALESCE($3, admin_reply),
-         resolved_at = CASE WHEN $2 = 'RESOLVED' THEN NOW() ELSE NULL END,
+         status = $2::varchar,
+         admin_reply = COALESCE($3::text, admin_reply),
+         resolved_at = CASE WHEN $2::varchar = 'RESOLVED' THEN NOW() ELSE NULL END,
          updated_at = NOW()
        WHERE id = $1
        RETURNING
