@@ -2759,6 +2759,8 @@ export const internshipRegistrations = pgTable(
     streamId: varchar("stream_id", { length: 50 }),
     streamName: varchar("stream_name", { length: 150 }),
     yearOfStudy: smallint("year_of_study").notNull(),
+    selectedPathwayId: varchar("selected_pathway_id", { length: 50 }),
+    selectedPathwayTitle: varchar("selected_pathway_title", { length: 250 }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
