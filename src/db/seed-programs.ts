@@ -173,6 +173,24 @@ export const CANONICAL_PROGRAMS: ProgramSeedDef[] = [
         aliases: ["microbiology", "microbiology hons", "honours in microbiology"],
         sortOrder: 5,
       },
+      {
+        id: "str_bsc_phy",
+        name: "Physics",
+        aliases: ["physics", "bsc physics"],
+        sortOrder: 6,
+      },
+      {
+        id: "str_bsc_math",
+        name: "Mathematics",
+        aliases: ["mathematics", "maths", "bsc mathematics"],
+        sortOrder: 7,
+      },
+      {
+        id: "str_bsc_chem",
+        name: "Chemistry",
+        aliases: ["chemistry", "bsc chemistry"],
+        sortOrder: 8,
+      },
     ],
   },
   {
