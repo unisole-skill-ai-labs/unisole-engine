@@ -53,6 +53,7 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
       "atal bihari vajpayee govt degree college, sunni",
       "abv govt degree college sunni",
       "abv gdc sunni",
+      "gdc sunni",
       "sunni college",
     ],
   },
@@ -93,6 +94,14 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
     aliases: [
       "centre of excellence government college, sanjauli",
       "centre of excellence govt college sanjauli",
+      "centre of excellence sanjauli shimla",
+      "coe sanjauli, shimla",
+      "g.d.c sanjauli",
+      "gdc sanjauli",
+      "gc ,sanjauli",
+      "gc sanjauli",
+      "govt degree college sanjuli",
+      "govt. degree college sanjauli shimla",
       "govt college sanjauli",
       "government college sanjauli",
       "sanjauli college",
@@ -103,19 +112,45 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
     name: "Rajiv Gandhi Government Degree College, Chaura Maidan (Kotshera)",
     shortName: "RGGDC Kotshera",
     slug: "rggdc-kotshera-shimla",
-    aliases: ["kotshera college", "rggdc kotshera", "chaura maidan college", "kotshera"],
+    aliases: [
+      "rajiv gandhi government degree college",
+      "kotshera college",
+      "rggdc kotshera",
+      "chaura maidan college",
+      "kotshera",
+    ],
   },
   {
     name: "Rajkiya Kanya Mahavidyalaya (RKMV), Shimla",
     shortName: "RKMV Shimla",
     slug: "rkmv-shimla",
-    aliases: ["rkmv", "rkmv shimla", "rajkiya kanya mahavidyalaya shimla"],
+    aliases: ["rkmv", "rkmv shimla", "rajkiya kanya mahavidyalaya", "rajkiya kanya mahavidyalaya shimla"],
   },
   {
     name: "Government Degree College, Solan",
     shortName: "GDC Solan",
     slug: "gdc-solan",
-    aliases: ["solan", "solan hp", "govt degree college solan", "govt. college solan", "gc solan"],
+    aliases: [
+      "solan",
+      "solan hp",
+      "g d c solan",
+      "gdc solan",
+      "gdp clg solan",
+      "gc solan",
+      "degree college ,solan",
+      "degree college solan",
+      "digree college solan",
+      "government college solan",
+      "government college solan hp",
+      "government degree college solan",
+      "government degree college solan (hp)",
+      "govt .degree college solan",
+      "govt college solan",
+      "govt degree college solan",
+      "govt.college solan",
+      "govt.degree college solan",
+      "govt. degree college solan",
+    ],
   },
   {
     name: "Government Degree College, Nalagarh",
@@ -381,8 +416,14 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
     shortName: "GHEC Bandla",
     slug: "ghec-bandla-bilaspur",
     aliases: [
+      "government hydro engineering college bandla, bilaspur",
+      "government hydro engineering college bandla, bilaspur hp",
       "government hydro engineering college bandla, bilaspur, hp",
       "govt hydro engineering college bandla",
+      "govt hydro engineering college /bandla bilaspur",
+      "govt. hydro engineering college bandla",
+      "govt. hydro engineering college bandla bilaspur",
+      "govt.hydro engineering college bandla bilaspur himachal pradesh",
       "ghec bandla",
       "hydro engineering college bandla",
     ],
@@ -577,26 +618,46 @@ export async function syncVerifiedColleges(): Promise<{
   }
 }
 
+async function safeExec(client: any, sql: string, params: any[]): Promise<void> {
+  await client.query("SAVEPOINT sp_college_merge");
+  try {
+    await client.query(sql, params);
+    await client.query("RELEASE SAVEPOINT sp_college_merge");
+  } catch (err: any) {
+    await client.query("ROLLBACK TO SAVEPOINT sp_college_merge");
+    await client.query("RELEASE SAVEPOINT sp_college_merge");
+    // Ignore missing optional tables/columns (e.g. 42P01 undefined_table, 42703 undefined_column)
+    if (err?.code === "42P01" || err?.code === "42703") {
+      return;
+    }
+    throw err;
+  }
+}
+
 async function mergeCollegeReferences(
   client: any,
   fromCollegeId: string,
   toCollegeId: string,
   canonicalName: string
 ): Promise<void> {
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.users SET college_id = $2, college_name = $3, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId, canonicalName]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.users SET signup_college_id = $2 WHERE signup_college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.branches SET college_id = $2, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
   // Deduplicate pathway_colleges composite PK before re-pointing
-  await client.query(
+  await safeExec(
+    client,
     `DELETE FROM public.pathway_colleges pc
      WHERE pc.college_id = $1
        AND EXISTS (
@@ -605,35 +666,43 @@ async function mergeCollegeReferences(
        )`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.pathway_colleges SET college_id = $2 WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.presentations SET college_id = $2, college_name = $3, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId, canonicalName]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.presentation_sessions SET college_id = $2, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.presentation_leads SET college_id = $2 WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.leads SET college_id = $2, college_name = $3, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId, canonicalName]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.survey_responses SET college_id = $2 WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.program_managers SET college_id = $2, updated_at = NOW() WHERE college_id = $1`,
     [fromCollegeId, toCollegeId]
   );
-  await client.query(
+  await safeExec(
+    client,
     `UPDATE public.internship_registrations
      SET college_id = $2, college_name = $3, updated_at = NOW()
      WHERE college_id = $1`,
