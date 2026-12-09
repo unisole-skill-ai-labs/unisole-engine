@@ -82,7 +82,7 @@ export const ordersService = {
     const userMeta = (typeof user.metadata === "object" && user.metadata !== null)
       ? (user.metadata as Record<string, any>)
       : {};
-    const customerEmail = dto.customerEmail || userMeta.email || "student@unisole.org";
+    const customerEmail = dto.customerEmail || user.email || userMeta.email || "";
     const customerPhone = dto.customerPhone || user.phone || "";
 
     // 1. Resolve pricing for every item dynamically
