@@ -558,11 +558,13 @@ export async function syncVerifiedColleges(): Promise<{
       }
     }
 
-    // Deactivate obvious test/junk rows like bare "College" if present
+    // Deactivate any college rows not in the 66 verified canonical colleges (never DELETE)
+    const canonicalIdList = Array.from(claimedIds);
     await client.query(
       `UPDATE public.colleges
        SET is_active = false, updated_at = NOW()
-       WHERE is_active = true AND lower(trim(name)) IN ('college', 'test', 'test college', 'other')`
+       WHERE is_active = true AND NOT (id = ANY($1::text[]))`,
+      [canonicalIdList]
     );
 
     await client.query("COMMIT");
