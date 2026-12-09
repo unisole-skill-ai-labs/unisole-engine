@@ -51,6 +51,7 @@ export const internshipController = {
         streamId: typeof body.streamId === "string" ? body.streamId : null,
         streamName: typeof body.streamName === "string" ? body.streamName : null,
         yearOfStudy: body.yearOfStudy,
+        selectedPathwayId: typeof body.selectedPathwayId === "string" ? body.selectedPathwayId : null,
       });
 
       res.status(200).json(result);

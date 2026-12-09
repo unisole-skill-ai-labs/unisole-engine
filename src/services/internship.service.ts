@@ -10,6 +10,7 @@ export interface RegisterInternshipInput {
   streamId?: string | null;
   streamName?: string | null;
   yearOfStudy: number;
+  selectedPathwayId?: string | null;
 }
 
 export class ValidationError extends Error {
@@ -30,7 +31,7 @@ export const YEAR_OF_STUDY_OPTIONS = [
 
 export const internshipService = {
   async getOptions() {
-    const [collegesRes, programsRes, streamsRes] = await Promise.all([
+    const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
       pool.query(
         `SELECT id, name, short_name AS "shortName"
          FROM public.colleges
@@ -49,6 +50,23 @@ export const internshipService = {
          WHERE is_active = true
          ORDER BY sort_order ASC, name ASC`
       ),
+      pool.query(
+        `SELECT op.item_id AS "pathwayId",
+                op.slug,
+                op.title,
+                op.description,
+                op.price_paise AS "pricePaise",
+                op.mrp_paise AS "mrpPaise",
+                op.metadata
+         FROM public.offerings_pricing op
+         JOIN public.pathways p ON p.id = op.item_id
+         WHERE op.item_type = 'PATHWAY'
+           AND op.is_active = true
+           AND p.is_active = true
+           AND p.status = 'PUBLISHED'
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         ORDER BY op.item_id ASC`
+      ),
     ]);
 
     const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
@@ -66,15 +84,38 @@ export const internshipService = {
       streams: streamsByProgram.get(p.id) || [],
     }));
 
+    const internshipCourses = coursesRes.rows.map((c) => {
+      const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
+      return {
+        pathwayId: c.pathwayId,
+        slug: c.slug,
+        title: c.title,
+        description: c.description || "",
+        pricePaise: Number(c.pricePaise) || 98800,
+        mrpPaise: Number(c.mrpPaise) || 299900,
+        basePaise: Number(meta.basePaise) || 83729,
+        gstPaise: Number(meta.gstPaise) || 15071,
+        gstRate: Number(meta.gstRate) || 18,
+        duration: meta.duration || "120 Hours (8–10 Weeks)",
+        streamGroup: meta.streamGroup || "GENERAL",
+        streamLabel: meta.streamLabel || "",
+        eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
+        eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
+        excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
+        highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
+      };
+    });
+
     return {
       colleges: collegesRes.rows,
       programs,
       yearOptions: YEAR_OF_STUDY_OPTIONS,
+      internshipCourses,
     };
   },
 
   async getMyRegistration(userId: string) {
-    const [regRes, userRes] = await Promise.all([
+    const [regRes, userRes, enrollmentRes] = await Promise.all([
       pool.query(
         `SELECT id,
                 user_id AS "userId",
@@ -85,6 +126,8 @@ export const internshipService = {
                 stream_id AS "streamId",
                 stream_name AS "streamName",
                 year_of_study AS "yearOfStudy",
+                selected_pathway_id AS "selectedPathwayId",
+                selected_pathway_title AS "selectedPathwayTitle",
                 created_at AS "createdAt",
                 updated_at AS "updatedAt"
          FROM public.internship_registrations
@@ -97,6 +140,25 @@ export const internshipService = {
                 branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy"
          FROM public.users
          WHERE id = $1
+         LIMIT 1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT e.id AS "enrollmentId",
+                e.pathway_id AS "pathwayId",
+                e.order_id AS "orderId",
+                e.payment_id AS "paymentId",
+                e.enrolled_at AS "enrolledAt",
+                o.order_number AS "orderNumber",
+                o.total_paise AS "totalPaise"
+         FROM public.enrollments e
+         JOIN public.offerings_pricing op
+           ON op.item_type = 'PATHWAY' AND op.item_id = e.pathway_id
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LEFT JOIN public.orders o ON o.id = e.order_id
+         WHERE e.user_id = $1
+           AND e.status = 'ACTIVE'
+         ORDER BY e.created_at DESC
          LIMIT 1`,
         [userId]
       ),
@@ -140,6 +202,7 @@ export const internshipService = {
 
     return {
       registration: regRes.rows[0] || null,
+      enrollment: enrollmentRes.rows[0] || null,
       prefill: {
         name: user.name || "",
         phone: user.phone || "",
@@ -233,14 +296,36 @@ export const internshipService = {
       throw new ValidationError("Name must be 150 characters or fewer");
     }
 
+    let resolvedPathwayId: string | null = input.selectedPathwayId ? input.selectedPathwayId.trim() : null;
+    let resolvedPathwayTitle: string | null = null;
+    if (resolvedPathwayId) {
+      const pwyRes = await pool.query(
+        `SELECT p.id, p.title
+         FROM public.pathways p
+         JOIN public.offerings_pricing op
+           ON op.item_type = 'PATHWAY' AND op.item_id = p.id
+         WHERE p.id = $1
+           AND p.is_active = true
+           AND p.status = 'PUBLISHED'
+           AND op.is_active = true
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LIMIT 1`,
+        [resolvedPathwayId]
+      );
+      if (!pwyRes.rows[0]) {
+        throw new ValidationError("Selected internship course was not found or is inactive");
+      }
+      resolvedPathwayTitle = pwyRes.rows[0].title;
+    }
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
       const upsertRes = await client.query(
         `INSERT INTO public.internship_registrations
-           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, selected_pathway_id, selected_pathway_title, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
            college_id = EXCLUDED.college_id,
            college_name = EXCLUDED.college_name,
@@ -249,6 +334,8 @@ export const internshipService = {
            stream_id = EXCLUDED.stream_id,
            stream_name = EXCLUDED.stream_name,
            year_of_study = EXCLUDED.year_of_study,
+           selected_pathway_id = COALESCE(EXCLUDED.selected_pathway_id, public.internship_registrations.selected_pathway_id),
+           selected_pathway_title = COALESCE(EXCLUDED.selected_pathway_title, public.internship_registrations.selected_pathway_title),
            updated_at = NOW()
          RETURNING
            id,
@@ -260,6 +347,8 @@ export const internshipService = {
            stream_id AS "streamId",
            stream_name AS "streamName",
            year_of_study AS "yearOfStudy",
+           selected_pathway_id AS "selectedPathwayId",
+           selected_pathway_title AS "selectedPathwayTitle",
            created_at AS "createdAt",
            updated_at AS "updatedAt"`,
         [
@@ -271,6 +360,8 @@ export const internshipService = {
           resolvedStreamId,
           resolvedStreamName,
           yearOfStudy,
+          resolvedPathwayId,
+          resolvedPathwayTitle,
         ]
       );
 
@@ -325,6 +416,8 @@ export const internshipService = {
                 r.stream_id AS "streamId",
                 r.stream_name AS "streamName",
                 r.year_of_study AS "yearOfStudy",
+                r.selected_pathway_id AS "selectedPathwayId",
+                r.selected_pathway_title AS "selectedPathwayTitle",
                 r.created_at AS "createdAt",
                 r.updated_at AS "updatedAt"
          FROM public.internship_registrations r
