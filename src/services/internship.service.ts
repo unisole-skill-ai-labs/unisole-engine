@@ -117,6 +117,7 @@ export const internshipService = {
         duration: meta.duration || "120 Hours (8–10 Weeks)",
         streamGroup: meta.streamGroup || "GENERAL",
         streamLabel: meta.streamLabel || "",
+        subject: meta.subject || null,
         eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
         eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
         excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
