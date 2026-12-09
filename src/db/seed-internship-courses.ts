@@ -885,13 +885,20 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
         );
       }
 
-      // 5. Insert Offerings Pricing (₹988 incl. 18% GST) if not already present
+      // 5. Insert Offerings Pricing (₹988 incl. 18% GST) if not already present,
+      //    and ensure subject/eligibleStreamIds are synced for B.Sc. PCM seeded tracks.
       await client.query(
         `INSERT INTO public.offerings_pricing
            (item_type, item_id, title, description, slug, price_paise, mrp_paise, currency, is_free, is_active, is_public, metadata)
          VALUES
            ('PATHWAY', $1, $2, $3, $4, $5, $6, 'INR', false, true, $7, $8::jsonb)
-         ON CONFLICT (item_type, item_id) DO NOTHING`,
+         ON CONFLICT (item_type, item_id) DO UPDATE SET
+           metadata = public.offerings_pricing.metadata || jsonb_build_object(
+             'subject', ($8::jsonb)->'subject',
+             'eligibleStreamIds', ($8::jsonb)->'eligibleStreamIds'
+           ),
+           updated_at = NOW()
+         WHERE public.offerings_pricing.item_id LIKE 'pwy_int_bsc_%'`,
         [def.pathwayId, def.title, def.shortDescription, def.slug, def.pricePaise, def.mrpPaise, isPublic, metadataJson]
       );
 
