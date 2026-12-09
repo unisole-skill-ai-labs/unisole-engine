@@ -395,13 +395,13 @@ export const internshipService = {
       await client.query(
         `UPDATE public.users
          SET
-           name = CASE WHEN NULLIF(TRIM(name), '') IS NULL AND $2 <> '' THEN $2 ELSE name END,
-           college_id = CASE WHEN college_id IS NULL THEN $3 ELSE college_id END,
-           college_name = CASE WHEN NULLIF(TRIM(college_name), '') IS NULL THEN $4 ELSE college_name END,
-           program_id = CASE WHEN program_id IS NULL THEN $5 ELSE program_id END,
-           stream_id = CASE WHEN stream_id IS NULL THEN $6 ELSE stream_id END,
-           year_of_study = CASE WHEN year_of_study IS NULL THEN $7 ELSE year_of_study END,
-           program_source = CASE WHEN program_source IS NULL AND $5 IS NOT NULL THEN 'self_reported' ELSE program_source END,
+           name = CASE WHEN NULLIF(TRIM($2::varchar), '') IS NOT NULL THEN $2 ELSE name END,
+           college_id = $3,
+           college_name = $4,
+           program_id = $5,
+           stream_id = $6,
+           year_of_study = $7,
+           program_source = CASE WHEN $5::varchar IS NOT NULL THEN 'self_reported' ELSE program_source END,
            updated_at = NOW()
          WHERE id = $1`,
         [
