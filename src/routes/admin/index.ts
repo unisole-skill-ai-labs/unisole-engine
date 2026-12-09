@@ -30,6 +30,7 @@ import { adminVideosGlobalRouter } from "./videos";
 import { adminAiStatusRouter } from "./ai-content";
 import { adminAttendanceRouter } from "./attendance";
 import { adminCertificatesRouter } from "./certificates";
+import { adminInternshipCoursesRouter } from "./internship-courses";
 
 export const adminRouter: Router = Router();
 
@@ -62,6 +63,7 @@ adminRouter.use("/colleges", adminCollegesRouter);
 adminRouter.use("/branches", adminBranchesRouter);
 adminRouter.use("/categories", adminCategoriesRouter);
 adminRouter.use("/pathways", adminPathwaysRouter);
+adminRouter.use("/internship-courses", adminInternshipCoursesRouter);
 adminRouter.use("/courses", adminCoursesRouter);
 adminRouter.use("/modules", adminModulesRouter);
 adminRouter.use("/lessons", adminLessonsRouter);

@@ -52,6 +52,7 @@ export const internshipController = {
         streamName: typeof body.streamName === "string" ? body.streamName : null,
         yearOfStudy: body.yearOfStudy,
         selectedPathwayId: typeof body.selectedPathwayId === "string" ? body.selectedPathwayId : null,
+        customProjectTitle: typeof body.customProjectTitle === "string" ? body.customProjectTitle : null,
       });
 
       res.status(200).json(result);
@@ -74,6 +75,44 @@ export const internshipController = {
     } catch (err) {
       console.error("Failed to fetch all internship registrations:", err);
       res.status(500).json({ error: "Failed to fetch internship registrations" });
+    }
+  },
+
+  async listAdminCourses(_req: CustomRequest, res: Response): Promise<void> {
+    try {
+      const data = await internshipService.listAdminCourses();
+      res.status(200).json(data);
+    } catch (err) {
+      console.error("Failed to list admin internship courses:", err);
+      res.status(500).json({ error: "Failed to list internship courses" });
+    }
+  },
+
+  async createAdminCourse(req: CustomRequest, res: Response): Promise<void> {
+    try {
+      const data = await internshipService.createAdminCourse(req.body || {});
+      res.status(201).json(data);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      console.error("Failed to create internship course:", err);
+      res.status(500).json({ error: "Failed to create internship course" });
+    }
+  },
+
+  async updateAdminCourse(req: CustomRequest, res: Response): Promise<void> {
+    try {
+      const data = await internshipService.updateAdminCourse(req.params.pathwayId, req.body || {});
+      res.status(200).json(data);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      console.error("Failed to update internship course:", err);
+      res.status(500).json({ error: "Failed to update internship course" });
     }
   },
 };

@@ -12,10 +12,9 @@ export interface InternshipCourseDef {
   slug: string;
   title: string;
   shortDescription: string;
-  streamGroup: "ARTS" | "COMMERCE" | "CS_IT" | "SCIENCE";
+  streamGroup: "ARTS" | "COMMERCE" | "CS_IT" | "SCIENCE_PCM" | "SCIENCE_MED" | "BIOTECH" | "CUSTOM";
   streamLabel: string;
   eligibleProgramIds: string[];
-  /** If non-empty, restricts or prioritizes matching stream IDs (e.g. B.Sc. CS vs B.Sc. Non-Med). */
   eligibleStreamIds?: string[];
   excludeStreamIds?: string[];
   duration: string;
@@ -24,6 +23,7 @@ export interface InternshipCourseDef {
   basePaise: number;
   gstPaise: number;
   mrpPaise: number;
+  isPublic?: boolean;
   highlights: string[];
   modules: InternshipModuleDef[];
 }
@@ -32,17 +32,55 @@ export const INTERNSHIP_FEE_PAISE = 98800; // ₹988.00 incl. 18% GST
 export const INTERNSHIP_BASE_PAISE = 83729; // ₹837.29 base fee
 export const INTERNSHIP_GST_PAISE = 15071; // ₹150.71 (18% GST)
 
+const BA_MODULES: InternshipModuleDef[] = [
+  { title: "Module 1: Introduction to Climate Change & Environmental Challenges", description: "Weather vs. climate and Himalayan context (15 hrs)", hours: 15 },
+  { title: "Module 2: Climate Change & Himachal Pradesh's Economy", description: "Agriculture, tourism, infrastructure, and livelihoods (20 hrs)", hours: 20 },
+  { title: "Module 3: Research Methodology, Survey Design & Interview Techniques", description: "Questionnaires, ethics, and informed consent (15 hrs)", hours: 15 },
+  { title: "Module 4: Field Research & Community Interaction", description: "Approved interviews, household surveys, and field notes (30 hrs)", hours: 30 },
+  { title: "Module 5: Data Analysis, Report Writing & Awareness Campaign", description: "Percentages, charts, and bilingual posters (25 hrs)", hours: 25 },
+  { title: "Module 6: Final Presentation, Project Submission & Viva Preparation", description: "Final report submission and viva-voce (15 hrs)", hours: 15 },
+];
+
+const COMMERCE_MODULES: InternshipModuleDef[] = [
+  { title: "Module 1: Introduction to Entrepreneurship and MSMEs", description: "MSME ecosystem and business models (15 hrs)", hours: 15 },
+  { title: "Module 2: Business Fundamentals, Financial Literacy and Management", description: "Revenue, expenses, cost structures, and cash flow (20 hrs)", hours: 20 },
+  { title: "Module 3: Market Research and Business Analysis", description: "Target markets, competitor benchmarking, and pricing (15 hrs)", hours: 15 },
+  { title: "Module 4: Real Business Project and Industry Interaction", description: "Live MSME diagnostics and stakeholder interviews (30 hrs)", hours: 30 },
+  { title: "Module 5: Solution Development, Documentation and Business Planning", description: "Growth roadmap and AI-assisted business documentation (25 hrs)", hours: 25 },
+  { title: "Module 6: Final Presentation and Project Evaluation", description: "Presentation to MSME owners, mentors, and faculty (15 hrs)", hours: 15 },
+];
+
+const TECH_MODULES: InternshipModuleDef[] = [
+  { title: "Module 1: AI, ML and Python Programming Foundations", description: "Python syntax, functions, data structures, and math basics (20 hrs)", hours: 20 },
+  { title: "Module 2: Data Analysis, Statistics and Visualisation", description: "NumPy, Pandas, EDA, Matplotlib, and Seaborn (20 hrs)", hours: 20 },
+  { title: "Module 3: Core Machine Learning Algorithms", description: "Regression, classification, clustering, PCA, and metrics (25 hrs)", hours: 25 },
+  { title: "Module 4: Advanced ML Concepts and Model Evaluation", description: "Feature engineering, tuning, pipelines, and cross-validation (20 hrs)", hours: 20 },
+  { title: "Module 5: Real-World Project Development", description: "Dataset curation, benchmarking, and prototype build (25 hrs)", hours: 25 },
+  { title: "Module 6: Documentation, Deployment Basics & Final Presentation", description: "Flask/FastAPI REST API, GitHub repo, and viva (10 hrs)", hours: 10 },
+];
+
+const SCIENCE_MODULES: InternshipModuleDef[] = [
+  { title: "Module 1: Python Programming and Scientific Computing Foundations", description: "NumPy, Pandas, Matplotlib, and Jupyter/Colab (20 hrs)", hours: 20 },
+  { title: "Module 2: Mathematics, Numerical Methods and Scientific Modelling", description: "Scientific formulation, numerical methods, and modelling (20 hrs)", hours: 20 },
+  { title: "Module 3: Data Analysis and Core Machine Learning", description: "Regression, trees, SVM, and neural network basics (20 hrs)", hours: 20 },
+  { title: "Module 4: Scientific Machine Learning & Domain Constraints", description: "PINNs, domain residuals, and surrogate models (25 hrs)", hours: 25 },
+  { title: "Module 5: Subject-Specific Scientific Project Development", description: "Simulation/dataset modelling, training, and benchmarking (25 hrs)", hours: 25 },
+  { title: "Module 6: Technical Documentation and Final Presentation", description: "Validation report, GitHub repo, and viva (10 hrs)", hours: 10 },
+];
+
 export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
-  // Stream 1: Arts & Humanities (BA / MA)
+  // =========================================================================
+  // 1. BA – Arts & Humanities (6 Projects)
+  // =========================================================================
   {
-    pathwayId: "pwy_int_ba_climate",
-    courseId: "crs_int_ba_climate",
-    slug: "internship-ba-climate-resilience-hp",
-    title: "Climate Change, Economy & Community Resilience in Himachal Pradesh",
+    pathwayId: "pwy_int_ba_agri",
+    courseId: "crs_int_ba_agri",
+    slug: "internship-ba-climate-agriculture",
+    title: "Climate Change & Agriculture / Horticulture",
     shortDescription:
-      "Field-based socio-economic research, community surveys, secondary data verification, and bilingual public awareness campaigns across Himachal Pradesh.",
+      "Study rainfall/temperature shifts, apple cultivation & flowering changes, irrigation stress, and climate-resilient farming in Himachal Pradesh.",
     streamGroup: "ARTS",
-    streamLabel: "Stream 1 · Arts & Humanities (BA / MA)",
+    streamLabel: "BA – Arts & Humanities",
     eligibleProgramIds: ["prg_ba", "prg_ma"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
@@ -50,93 +88,197 @@ export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "6 Regional HP Themes (Agriculture, Tourism, Water, Livelihoods, Forests)",
-      "Structured Surveys, Interviews & Bilingual Awareness Posters",
-      "Individual Logbook, Field Report & Viva Voce",
-    ],
-    modules: [
-      { title: "Module 1: Introduction to Climate Change & Environmental Challenges", description: "Weather vs. climate and Himalayan context (15 hrs)", hours: 15 },
-      { title: "Module 2: Climate Change & Himachal Pradesh's Economy", description: "Agriculture, tourism, infrastructure, and livelihoods (20 hrs)", hours: 20 },
-      { title: "Module 3: Research Methodology, Survey Design & Interview Techniques", description: "Questionnaires, ethics, and informed consent (15 hrs)", hours: 15 },
-      { title: "Module 4: Field Research & Community Interaction", description: "Approved interviews, household surveys, and field notes (30 hrs)", hours: 30 },
-      { title: "Module 5: Data Analysis, Report Writing & Awareness Campaign", description: "Percentages, charts, and bilingual posters (25 hrs)", hours: 25 },
-      { title: "Module 6: Final Presentation, Project Submission & Viva Preparation", description: "Final report submission and viva-voce (15 hrs)", hours: 15 },
-    ],
+    highlights: ["Farmer & Orchardist Interviews", "Secondary Data Verification", "Bilingual Awareness Brief"],
+    modules: BA_MODULES,
   },
-
-  // Stream 2: Commerce & Management (B.Com / BBA / M.Com)
   {
-    pathwayId: "pwy_int_bcom_msme",
-    courseId: "crs_int_bcom_msme",
-    slug: "internship-bcom-entrepreneurship-msme",
-    title: "Entrepreneurship & MSME Growth (Track A: Financial & Market Analysis)",
+    pathwayId: "pwy_int_ba_tourism",
+    courseId: "crs_int_ba_tourism",
+    slug: "internship-ba-climate-tourism",
+    title: "Climate Change & Tourism Economy",
     shortDescription:
-      "Live MSME/startup problem-solving covering financial health, cost & pricing analysis, working capital, digital bookkeeping, and business development plans.",
-    streamGroup: "COMMERCE",
-    streamLabel: "Stream 2 · Commerce & Management (Track A — B.Com)",
-    eligibleProgramIds: ["prg_bcom", "prg_mcom", "prg_bba"],
+      "Investigate how extreme rainfall, road closures, and seasonal shifts impact hotels, homestays, taxis, and local tourism employment in HP.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Arts & Humanities",
+    eligibleProgramIds: ["prg_ba", "prg_ma"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
     pricePaise: INTERNSHIP_FEE_PAISE,
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Live MSME / Startup Assignment in Teams of 3–5",
-      "Financial Summaries, Costing & Working Capital Study",
-      "MSME Business Development Report & Presentation",
-    ],
-    modules: [
-      { title: "Module 1: Introduction to Entrepreneurship and MSMEs", description: "MSME ecosystem and business models (15 hrs)", hours: 15 },
-      { title: "Module 2: Business Fundamentals, Financial Literacy and Management", description: "Revenue, expenses, cost structures, and cash flow (20 hrs)", hours: 20 },
-      { title: "Module 3: Market Research and Business Analysis", description: "Target markets, competitor benchmarking, and pricing (15 hrs)", hours: 15 },
-      { title: "Module 4: Real Business Project and Industry Interaction", description: "Live MSME diagnostics and stakeholder interviews (30 hrs)", hours: 30 },
-      { title: "Module 5: Solution Development, Documentation and Business Planning", description: "Growth roadmap and AI-assisted business documentation (25 hrs)", hours: 25 },
-      { title: "Module 6: Final Presentation and Project Evaluation", description: "Presentation to MSME owners, mentors, and faculty (15 hrs)", hours: 15 },
-    ],
+    highlights: ["Tourism Operator Interviews", "Business Disruption Study", "Sustainable Tourism Report"],
+    modules: BA_MODULES,
   },
   {
-    pathwayId: "pwy_int_bba_strategy",
-    courseId: "crs_int_bba_strategy",
-    slug: "internship-bba-business-management-growth",
-    title: "Business Management, Strategy & Growth Projects (Track B)",
+    pathwayId: "pwy_int_ba_weather",
+    courseId: "crs_int_ba_weather",
+    slug: "internship-ba-extreme-weather-economy",
+    title: "Extreme Weather Events & Local Economy",
     shortDescription:
-      "Hands-on business strategy, digital marketing, sales pipeline mapping, customer acquisition, and operational workflow optimisation for live enterprises.",
-    streamGroup: "COMMERCE",
-    streamLabel: "Stream 2 · Commerce & Management (Track B — BBA)",
-    eligibleProgramIds: ["prg_bba", "prg_bcom", "prg_mcom"],
+      "Document how landslides, floods, and supply-chain disruptions affect local markets, transporters, schools, and household coping mechanisms.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Arts & Humanities",
+    eligibleProgramIds: ["prg_ba", "prg_ma"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
     pricePaise: INTERNSHIP_FEE_PAISE,
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Digital Marketing Audit & Brand Positioning",
-      "Sales Pipeline & Customer Acquisition Strategy",
-      "Operations Workflow & Growth Roadmap Deliverable",
-    ],
-    modules: [
-      { title: "Module 1: Introduction to Entrepreneurship and MSMEs", description: "Growth stage challenges and value propositions (15 hrs)", hours: 15 },
-      { title: "Module 2: Business Fundamentals, Financial Literacy and Management", description: "Unit economics, sales funnels, and operations (20 hrs)", hours: 20 },
-      { title: "Module 3: Market Research and Business Analysis", description: "Customer surveys, digital audit, and competitor analysis (15 hrs)", hours: 15 },
-      { title: "Module 4: Real Business Project and Industry Interaction", description: "Live enterprise diagnostics and customer research (30 hrs)", hours: 30 },
-      { title: "Module 5: Solution Development, Documentation and Business Planning", description: "Acquisition, retention, and operational improvement plan (25 hrs)", hours: 25 },
-      { title: "Module 6: Final Presentation and Project Evaluation", description: "Final pitch, report submission, and viva (15 hrs)", hours: 15 },
-    ],
+    highlights: ["Shopkeeper & Transporter Surveys", "Supply-Chain Disruption Mapping", "Locality Case Study"],
+    modules: BA_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_ba_water",
+    courseId: "crs_int_ba_water",
+    slug: "internship-ba-water-snowfall-hydropower",
+    title: "Water Resources, Snowfall & Hydropower",
+    shortDescription:
+      "Study perceived shifts in natural water springs, farm/household water availability, hydropower dependence, and community water conservation.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Arts & Humanities",
+    eligibleProgramIds: ["prg_ba", "prg_ma"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Household Water-Use Surveys", "Local Spring Documentation", "Water Awareness Campaign"],
+    modules: BA_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_ba_rural",
+    courseId: "crs_int_ba_rural",
+    slug: "internship-ba-climate-rural-livelihoods",
+    title: "Climate Change & Rural Livelihoods",
+    shortDescription:
+      "Examine income uncertainty, role of women and local SHGs in adaptation, and awareness of government resilience schemes in rural households.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Arts & Humanities",
+    eligibleProgramIds: ["prg_ba", "prg_ma"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Household Livelihood Surveys", "Adaptation Case Study", "Policy & Scheme Review"],
+    modules: BA_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_ba_forests",
+    courseId: "crs_int_ba_forests",
+    slug: "internship-ba-forests-sustainable-communities",
+    title: "Forests, Environment & Sustainable Communities",
+    shortDescription:
+      "Document forest fire impacts, waste management in tourist/rural zones, biodiversity conservation, and sustainable community practices.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Arts & Humanities",
+    eligibleProgramIds: ["prg_ba", "prg_ma"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Environmental Observation Walks", "Waste Management Study", "Bilingual Posters & Action Notes"],
+    modules: BA_MODULES,
   },
 
-  // Stream 3: Computer Applications & CS (BCA / B.Sc. CS / PGDCA / B.Tech)
+  // =========================================================================
+  // 2. B.Com / BBA – Commerce & Management (4 Projects + Other)
+  // =========================================================================
   {
-    pathwayId: "pwy_int_bca_industry",
-    courseId: "crs_int_bca_industry",
-    slug: "internship-bca-ml-engineering-industry",
-    title: "Machine Learning Engineering & Real-World AI (Pathway A: Industry Projects)",
+    pathwayId: "pwy_int_comm_startup",
+    courseId: "crs_int_comm_startup",
+    slug: "internship-commerce-entrepreneurship-startup",
+    title: "Entrepreneurship & Startup Development",
     shortDescription:
-      "End-to-end Python, EDA, Scikit-learn ML models, hyperparameter tuning, Flask/FastAPI deployment, and GitHub portfolio projects (Churn, Forecasting, Credit Risk).",
+      "Work with early-stage startups to validate business models, value propositions, go-to-market plans, and scalable growth roadmaps.",
+    streamGroup: "COMMERCE",
+    streamLabel: "B.Com / BBA – Commerce & Management",
+    eligibleProgramIds: ["prg_bcom", "prg_bba", "prg_mcom"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Live Startup Problem-Solving", "Business Model & GTM Strategy", "Final Pitch & Report"],
+    modules: COMMERCE_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_comm_msme",
+    courseId: "crs_int_comm_msme",
+    slug: "internship-commerce-msme-growth",
+    title: "MSME Growth & Business Development",
+    shortDescription:
+      "Diagnose operational bottlenecks, distribution expansion, digital adoption, and sales pipeline growth for local MSMEs.",
+    streamGroup: "COMMERCE",
+    streamLabel: "B.Com / BBA – Commerce & Management",
+    eligibleProgramIds: ["prg_bcom", "prg_bba", "prg_mcom"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Live MSME Engagement", "Digital & Sales Pipeline Audit", "Actionable Growth Plan"],
+    modules: COMMERCE_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_comm_market",
+    courseId: "crs_int_comm_market",
+    slug: "internship-commerce-market-research",
+    title: "Market Research & Consumer Behaviour",
+    shortDescription:
+      "Conduct primary customer surveys, competitor benchmarking, brand positioning audits, and retention studies for regional businesses.",
+    streamGroup: "COMMERCE",
+    streamLabel: "B.Com / BBA – Commerce & Management",
+    eligibleProgramIds: ["prg_bcom", "prg_bba", "prg_mcom"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Customer Satisfaction Surveys", "Competitor Benchmarking", "Marketing & Retention Report"],
+    modules: COMMERCE_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_comm_finance",
+    courseId: "crs_int_comm_finance",
+    slug: "internship-commerce-financial-analysis",
+    title: "Financial Analysis & Business Planning",
+    shortDescription:
+      "Analyse revenue, cost structures, working capital, pricing, and digital bookkeeping to prepare structured MSME financial plans.",
+    streamGroup: "COMMERCE",
+    streamLabel: "B.Com / BBA – Commerce & Management",
+    eligibleProgramIds: ["prg_bcom", "prg_bba", "prg_mcom"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Cost & Profitability Analysis", "Working Capital Study", "Structured Business Plan"],
+    modules: COMMERCE_MODULES,
+  },
+
+  // =========================================================================
+  // 3. BCA / CS – Computer Applications & CS (5 Projects + Other)
+  // =========================================================================
+  {
+    pathwayId: "pwy_int_bca_ml_industry",
+    courseId: "crs_int_bca_ml_industry",
+    slug: "internship-bca-ml-industry",
+    title: "Machine Learning in Industry",
+    shortDescription:
+      "End-to-end Python, EDA, Scikit-learn models, hyperparameter tuning, and Flask/FastAPI deployment for churn, demand forecasting & credit risk.",
     streamGroup: "CS_IT",
-    streamLabel: "Stream 3 · Computer Applications & CS (Pathway A)",
+    streamLabel: "BCA – Computer Applications & Computer Science",
     eligibleProgramIds: ["prg_bca", "prg_pgdca", "prg_btech", "prg_bsc"],
     eligibleStreamIds: ["str_bsc_cs", "str_btech_cse", "str_btech_cse_aids", "str_btech_it", "str_btech_aiml", "str_btech_ds"],
     duration: "120 Hours (8–10 Weeks)",
@@ -145,29 +287,18 @@ export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Python, NumPy, Pandas, Scikit-learn, Flask/FastAPI & GitHub",
-      "Industry Projects: Churn, Demand Forecasting, Credit Risk, RecSys",
-      "Working API Prototype + Technical Report & Viva",
-    ],
-    modules: [
-      { title: "Module 1: AI, ML and Python Programming Foundations", description: "Python syntax, functions, data structures, and math basics (20 hrs)", hours: 20 },
-      { title: "Module 2: Data Analysis, Statistics and Visualisation", description: "NumPy, Pandas, EDA, Matplotlib, and Seaborn (20 hrs)", hours: 20 },
-      { title: "Module 3: Core Machine Learning Algorithms", description: "Regression, classification, clustering, PCA, and metrics (25 hrs)", hours: 25 },
-      { title: "Module 4: Advanced ML Concepts and Model Evaluation", description: "Feature engineering, tuning, pipelines, and cross-validation (20 hrs)", hours: 20 },
-      { title: "Module 5: Real-World Project Development (Industry Pathway)", description: "Dataset curation, benchmarking, and prototype build (25 hrs)", hours: 25 },
-      { title: "Module 6: Documentation, Deployment Basics & Final Presentation", description: "Flask/FastAPI REST API, GitHub repo, and viva (10 hrs)", hours: 10 },
-    ],
+    highlights: ["Python, Pandas, Scikit-learn", "Flask / FastAPI REST Deployment", "GitHub Portfolio & Viva"],
+    modules: TECH_MODULES,
   },
   {
-    pathwayId: "pwy_int_bca_himachal",
-    courseId: "crs_int_bca_himachal",
-    slug: "internship-bca-ml-engineering-himachal-ai",
-    title: "Machine Learning Engineering & Real-World AI (Pathway B: Himachal Regional AI)",
+    pathwayId: "pwy_int_bca_genai",
+    courseId: "crs_int_bca_genai",
+    slug: "internship-bca-generative-ai",
+    title: "Generative AI",
     shortDescription:
-      "Build applied ML models and APIs for regional challenges: Agricultural/Horticultural analytics, Tourism demand forecasting, Weather/Rainfall & Water quality.",
+      "Build practical LLM, prompt engineering, RAG (Retrieval-Augmented Generation), and FastAPI-backed Generative AI applications.",
     streamGroup: "CS_IT",
-    streamLabel: "Stream 3 · Computer Applications & CS (Pathway B)",
+    streamLabel: "BCA – Computer Applications & Computer Science",
     eligibleProgramIds: ["prg_bca", "prg_pgdca", "prg_btech", "prg_bsc"],
     eligibleStreamIds: ["str_bsc_cs", "str_btech_cse", "str_btech_cse_aids", "str_btech_it", "str_btech_aiml", "str_btech_ds"],
     duration: "120 Hours (8–10 Weeks)",
@@ -176,120 +307,221 @@ export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Regional Datasets: Horticulture, Tourism, Weather, Water Quality",
-      "Full Python + Scikit-learn + Flask/FastAPI + GitHub Stack",
-      "Educational Prototype + Comparative Evaluation Report",
-    ],
-    modules: [
-      { title: "Module 1: AI, ML and Python Programming Foundations", description: "Python syntax, data structures, and math basics (20 hrs)", hours: 20 },
-      { title: "Module 2: Data Analysis, Statistics and Visualisation", description: "NumPy, Pandas, EDA, Matplotlib, and Seaborn (20 hrs)", hours: 20 },
-      { title: "Module 3: Core Machine Learning Algorithms", description: "Supervised & unsupervised ML and evaluation (25 hrs)", hours: 25 },
-      { title: "Module 4: Advanced ML Concepts and Model Evaluation", description: "Feature selection, imbalance handling, and pipelines (20 hrs)", hours: 20 },
-      { title: "Module 5: Real-World Project Development (Himachal Regional AI)", description: "Regional AI prototype development and validation (25 hrs)", hours: 25 },
-      { title: "Module 6: Documentation, Deployment Basics & Final Presentation", description: "Flask/FastAPI deployment, GitHub repo, and viva (10 hrs)", hours: 10 },
-    ],
+    highlights: ["LLMs, Embeddings & RAG Pipelines", "Working Prototype & API", "GitHub Portfolio & Report"],
+    modules: TECH_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_bca_data_eng",
+    courseId: "crs_int_bca_data_eng",
+    slug: "internship-bca-data-engineering",
+    title: "Data Engineering",
+    shortDescription:
+      "Design ETL/ELT pipelines, SQL & Python data workflows, data cleaning, schema modelling, and analytics-ready datasets.",
+    streamGroup: "CS_IT",
+    streamLabel: "BCA – Computer Applications & Computer Science",
+    eligibleProgramIds: ["prg_bca", "prg_pgdca", "prg_btech", "prg_bsc"],
+    eligibleStreamIds: ["str_bsc_cs", "str_btech_cse", "str_btech_cse_aids", "str_btech_it", "str_btech_aiml", "str_btech_ds"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Python & SQL ETL Pipelines", "Data Quality & Validation", "End-to-End Pipeline Project"],
+    modules: TECH_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_bca_agentic",
+    courseId: "crs_int_bca_agentic",
+    slug: "internship-bca-agentic-ai",
+    title: "Agentic AI",
+    shortDescription:
+      "Develop autonomous tool-using AI agents, multi-step reasoning workflows, evaluation harnesses, and API-served agent prototypes.",
+    streamGroup: "CS_IT",
+    streamLabel: "BCA – Computer Applications & Computer Science",
+    eligibleProgramIds: ["prg_bca", "prg_pgdca", "prg_btech", "prg_bsc"],
+    eligibleStreamIds: ["str_bsc_cs", "str_btech_cse", "str_btech_cse_aids", "str_btech_it", "str_btech_aiml", "str_btech_ds"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Tool-Calling & Multi-Agent Flows", "Agent Evaluation & Guardrails", "Deployed Prototype & GitHub"],
+    modules: TECH_MODULES,
+  },
+  {
+    pathwayId: "pwy_int_bca_cv",
+    courseId: "crs_int_bca_cv",
+    slug: "internship-bca-computer-vision",
+    title: "Computer Vision",
+    shortDescription:
+      "Build image classification, object detection, and visual inspection prototypes (e.g., waste classification, quality & regional vision tasks).",
+    streamGroup: "CS_IT",
+    streamLabel: "BCA – Computer Applications & Computer Science",
+    eligibleProgramIds: ["prg_bca", "prg_pgdca", "prg_btech", "prg_bsc"],
+    eligibleStreamIds: ["str_bsc_cs", "str_btech_cse", "str_btech_cse_aids", "str_btech_it", "str_btech_aiml", "str_btech_ds"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Image Preprocessing & CNNs", "Inference API & Demo", "GitHub Portfolio & Viva"],
+    modules: TECH_MODULES,
   },
 
-  // Stream 4: Basic & Applied Sciences (B.Sc. Physics, Mathematics, Chemistry)
+  // =========================================================================
+  // 4. B.Sc. – Physics, Mathematics & Chemistry (3 Subjects)
+  // =========================================================================
   {
     pathwayId: "pwy_int_bsc_physics",
     courseId: "crs_int_bsc_physics",
     slug: "internship-bsc-sciml-physics",
-    title: "Scientific Machine Learning (SciML) — Track A: Physics",
+    title: "Physics",
     shortDescription:
-      "Unite Newton's laws, ODEs/PDEs, heat transfer, SHM, and RLC circuits with Python numerical solvers and Physics-Informed Neural Networks (PINNs).",
-    streamGroup: "SCIENCE",
-    streamLabel: "Stream 4 · B.Sc. Sciences (Track A — Physics)",
+      "Scientific Machine Learning (SciML): Newton's laws, ODEs/PDEs, 1D/2D heat transfer, SHM & RLC circuits with Python and PINNs.",
+    streamGroup: "SCIENCE_PCM",
+    streamLabel: "B.Sc. – Physics, Mathematics & Chemistry",
     eligibleProgramIds: ["prg_bsc"],
-    excludeStreamIds: ["str_bsc_cs"],
+    eligibleStreamIds: ["str_bsc_nm"],
+    excludeStreamIds: ["str_bsc_cs", "str_bsc_med", "str_bsc_biotech", "str_bsc_microbio"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
     pricePaise: INTERNSHIP_FEE_PAISE,
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Python, NumPy, SciPy, PyTorch / DeepXDE & PINNs",
-      "Projects: Constrained ODEs, 1D/2D Heat Equation, SHM, RLC Circuits",
-      "9-Step Scientific Validation vs Analytical Solutions",
-    ],
-    modules: [
-      { title: "Module 1: Python Programming and Scientific Computing Foundations", description: "NumPy, Pandas, Matplotlib, and Jupyter/Colab (20 hrs)", hours: 20 },
-      { title: "Module 2: Mathematics, Numerical Methods and Scientific Modelling", description: "Linear algebra, differentiation/integration, ODEs/PDEs (20 hrs)", hours: 20 },
-      { title: "Module 3: Data Analysis and Core Machine Learning", description: "Regression, trees, SVM, and neural network basics (20 hrs)", hours: 20 },
-      { title: "Module 4: Scientific Machine Learning and Physics-Informed Learning (PINNs)", description: "ODE/PDE residuals in loss functions and surrogate models (25 hrs)", hours: 25 },
-      { title: "Module 5: Subject-Specific Scientific Project Development (Physics)", description: "Physics simulation, PINN training, and benchmarking (25 hrs)", hours: 25 },
-      { title: "Module 6: Technical Documentation and Final Presentation", description: "Validation report, GitHub repo, and viva (10 hrs)", hours: 10 },
-    ],
+    highlights: ["Python, SciPy, PyTorch / DeepXDE", "PINNs & Analytical Benchmarking", "Scientific Report & Viva"],
+    modules: SCIENCE_MODULES,
   },
   {
     pathwayId: "pwy_int_bsc_math",
     courseId: "crs_int_bsc_math",
     slug: "internship-bsc-sciml-mathematics",
-    title: "Scientific Machine Learning (SciML) — Track B: Mathematics",
+    title: "Mathematics",
     shortDescription:
-      "Compare ML/PINN differential equation solvers against Euler & Runge-Kutta methods, study gradient descent convergence, and analyse truncation errors.",
-    streamGroup: "SCIENCE",
-    streamLabel: "Stream 4 · B.Sc. Sciences (Track B — Mathematics)",
+      "Scientific Machine Learning (SciML): Neural differential equation solvers vs Euler & Runge-Kutta, optimisation, and truncation error studies.",
+    streamGroup: "SCIENCE_PCM",
+    streamLabel: "B.Sc. – Physics, Mathematics & Chemistry",
     eligibleProgramIds: ["prg_bsc"],
-    excludeStreamIds: ["str_bsc_cs"],
+    eligibleStreamIds: ["str_bsc_nm"],
+    excludeStreamIds: ["str_bsc_cs", "str_bsc_med", "str_bsc_biotech", "str_bsc_microbio"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
     pricePaise: INTERNSHIP_FEE_PAISE,
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Euler & Runge-Kutta vs Neural Network Differential Solvers",
-      "Optimisation, Nonlinear Dynamical Systems & Error Analysis",
-      "Mathematical Formulation + Validation Report & Viva",
-    ],
-    modules: [
-      { title: "Module 1: Python Programming and Scientific Computing Foundations", description: "NumPy, SciPy, Matplotlib, and Jupyter/Colab (20 hrs)", hours: 20 },
-      { title: "Module 2: Mathematics, Numerical Methods and Scientific Modelling", description: "Numerical solvers, optimisation, and ODEs/PDEs (20 hrs)", hours: 20 },
-      { title: "Module 3: Data Analysis and Core Machine Learning", description: "Function approximation and ML baselines (20 hrs)", hours: 20 },
-      { title: "Module 4: Scientific Machine Learning and Physics-Informed Learning (PINNs)", description: "Physics-informed constraints and inverse problems (25 hrs)", hours: 25 },
-      { title: "Module 5: Subject-Specific Scientific Project Development (Mathematics)", description: "Numerical benchmarking and error analysis project (25 hrs)", hours: 25 },
-      { title: "Module 6: Technical Documentation and Final Presentation", description: "Scientific report, code repo, and viva (10 hrs)", hours: 10 },
-    ],
+    highlights: ["Euler/RK vs Neural Solvers", "Convergence & Error Analysis", "Mathematical Validation Report"],
+    modules: SCIENCE_MODULES,
   },
   {
     pathwayId: "pwy_int_bsc_chem",
     courseId: "crs_int_bsc_chem",
     slug: "internship-bsc-sciml-chemistry",
-    title: "Scientific Machine Learning (SciML) — Track C: Chemistry",
+    title: "Chemistry",
     shortDescription:
-      "Apply ML and computational modelling to molecular property prediction, chemical reaction kinetics (1st & 2nd order), material traits, and spectroscopy.",
-    streamGroup: "SCIENCE",
-    streamLabel: "Stream 4 · B.Sc. Sciences (Track C — Chemistry)",
+      "Scientific Machine Learning (SciML): Molecular & material property prediction, 1st/2nd order reaction kinetics, and spectroscopic data analysis.",
+    streamGroup: "SCIENCE_PCM",
+    streamLabel: "B.Sc. – Physics, Mathematics & Chemistry",
     eligibleProgramIds: ["prg_bsc"],
-    excludeStreamIds: ["str_bsc_cs"],
+    eligibleStreamIds: ["str_bsc_nm"],
+    excludeStreamIds: ["str_bsc_cs", "str_bsc_med", "str_bsc_biotech", "str_bsc_microbio"],
     duration: "120 Hours (8–10 Weeks)",
     totalHours: 120,
     pricePaise: INTERNSHIP_FEE_PAISE,
     basePaise: INTERNSHIP_BASE_PAISE,
     gstPaise: INTERNSHIP_GST_PAISE,
     mrpPaise: 299900,
-    highlights: [
-      "Molecular Property & Material Property Prediction",
-      "Reaction Kinetics (1st/2nd Order) & Spectroscopic Analysis",
-      "Python + SciPy + Scikit-learn/PyTorch Validation Report",
-    ],
-    modules: [
-      { title: "Module 1: Python Programming and Scientific Computing Foundations", description: "NumPy, Pandas, Matplotlib, and Jupyter/Colab (20 hrs)", hours: 20 },
-      { title: "Module 2: Mathematics, Numerical Methods and Scientific Modelling", description: "Rate equations, numerical integration, and optimisation (20 hrs)", hours: 20 },
-      { title: "Module 3: Data Analysis and Core Machine Learning", description: "Descriptors, dimensionality reduction, and ML models (20 hrs)", hours: 20 },
-      { title: "Module 4: Scientific Machine Learning and Physics-Informed Learning (PINNs)", description: "Constrained scientific models and reaction rate residuals (25 hrs)", hours: 25 },
-      { title: "Module 5: Subject-Specific Scientific Project Development (Chemistry)", description: "Chemistry/material SciML project and validation (25 hrs)", hours: 25 },
-      { title: "Module 6: Technical Documentation and Final Presentation", description: "Scientific report, GitHub repo, and viva (10 hrs)", hours: 10 },
-    ],
+    highlights: ["Molecular & Reaction Kinetics", "Spectroscopic ML Analysis", "Validation Report & GitHub"],
+    modules: SCIENCE_MODULES,
+  },
+
+  // =========================================================================
+  // 5. B.Sc. Medical – Botany & Zoology (1 Project)
+  // =========================================================================
+  {
+    pathwayId: "pwy_int_bsc_med_crop",
+    courseId: "crs_int_bsc_med_crop",
+    slug: "internship-bsc-medical-crop-disease-detection",
+    title: "Early Crop Disease and Pest Detection for Himachal Farmers",
+    shortDescription:
+      "Applied life-sciences and AI project studying regional crop/orchard diseases, pest symptoms, dataset curation, and early detection prototypes for HP farmers.",
+    streamGroup: "SCIENCE_MED",
+    streamLabel: "B.Sc. Medical – Botany & Zoology",
+    eligibleProgramIds: ["prg_bsc"],
+    eligibleStreamIds: ["str_bsc_med"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Botany & Pest Symptom Study", "Regional Crop Dataset & Detection", "Scientific Report & Viva"],
+    modules: SCIENCE_MODULES,
+  },
+
+  // =========================================================================
+  // 6. Biotechnology (1 Project)
+  // =========================================================================
+  {
+    pathwayId: "pwy_int_bsc_biotech_protein",
+    courseId: "crs_int_bsc_biotech_protein",
+    slug: "internship-biotechnology-protein-enzyme-engineering",
+    title: "Protein & Enzyme Engineering",
+    shortDescription:
+      "Computational biotechnology & AI project exploring protein sequences, structure-function relationships, enzyme stability, and predictive modelling.",
+    streamGroup: "BIOTECH",
+    streamLabel: "Biotechnology",
+    eligibleProgramIds: ["prg_bsc"],
+    eligibleStreamIds: ["str_bsc_biotech", "str_bsc_microbio"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Sequence & Structure Analysis", "Enzyme Property Modelling", "Scientific Report & Viva"],
+    modules: SCIENCE_MODULES,
+  },
+
+  // =========================================================================
+  // 7. Custom "Other" Project Track (Hidden from default list; used when student enters custom topic)
+  // =========================================================================
+  {
+    pathwayId: "pwy_int_custom_project",
+    courseId: "crs_int_custom_project",
+    slug: "internship-custom-applied-project",
+    title: "Custom Applied Internship Project (120 Hours)",
+    shortDescription:
+      "Student-proposed applied project track reviewed and mentored under the 120-hour structured internship framework.",
+    streamGroup: "CUSTOM",
+    streamLabel: "Custom Project Track",
+    eligibleProgramIds: [],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    isPublic: false,
+    highlights: ["Custom Topic Scoped with Mentor", "120-Hour Logbook & Report", "Verified Completion Certificate"],
+    modules: TECH_MODULES,
   },
 ];
 
+const LEGACY_SEEDED_INTERNSHIP_IDS = [
+  "pwy_int_ba_climate",
+  "pwy_int_bcom_msme",
+  "pwy_int_bba_strategy",
+  "pwy_int_bca_industry",
+  "pwy_int_bca_himachal",
+];
+
 /**
- * Idempotently seeds the 8 structured 120-hour internship pathways, courses,
- * modules, and ₹988 offerings_pricing rows.
+ * Idempotently seeds the structured 120-hour internship pathways, courses,
+ * modules, and ₹988 offerings_pricing rows (ON CONFLICT DO NOTHING so admin edits survive).
  */
 export async function syncInternshipCourses(): Promise<{ synced: number }> {
   const client = await pool.connect();
@@ -298,9 +530,19 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
   try {
     await client.query("BEGIN");
 
+    // Soft-deactivate superseded v1 seed IDs if they have no admin override
+    await client.query(
+      `UPDATE public.offerings_pricing
+       SET is_active = false, updated_at = NOW()
+       WHERE item_type = 'PATHWAY' AND item_id = ANY($1::text[])`,
+      [LEGACY_SEEDED_INTERNSHIP_IDS]
+    );
+
     for (const def of INTERNSHIP_COURSES) {
+      const isPublic = def.isPublic !== false;
       const metadataJson = JSON.stringify({
         isInternship: true,
+        isCustomPlaceholder: def.streamGroup === "CUSTOM",
         streamGroup: def.streamGroup,
         streamLabel: def.streamLabel,
         eligibleProgramIds: def.eligibleProgramIds,
@@ -314,37 +556,19 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
         highlights: def.highlights,
       });
 
-      // 1. Upsert Pathway
+      // 1. Insert Pathway if not already present (preserve admin edits)
       await client.query(
         `INSERT INTO public.pathways (id, title, slug, short_description, description, price_paise, status, is_active)
          VALUES ($1, $2, $3, $4, $5, $6, 'PUBLISHED', true)
-         ON CONFLICT (id) DO UPDATE SET
-           title = EXCLUDED.title,
-           slug = EXCLUDED.slug,
-           short_description = EXCLUDED.short_description,
-           description = EXCLUDED.description,
-           price_paise = EXCLUDED.price_paise,
-           status = 'PUBLISHED',
-           is_active = true,
-           updated_at = NOW()`,
+         ON CONFLICT (id) DO NOTHING`,
         [def.pathwayId, def.title, def.slug, def.shortDescription, def.shortDescription, def.pricePaise]
       );
 
-      // 2. Upsert Course
+      // 2. Insert Course if not already present
       await client.query(
         `INSERT INTO public.courses (id, title, slug, short_description, description, price_paise, mrp_paise, metadata, status, is_active)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'PUBLISHED', true)
-         ON CONFLICT (id) DO UPDATE SET
-           title = EXCLUDED.title,
-           slug = EXCLUDED.slug,
-           short_description = EXCLUDED.short_description,
-           description = EXCLUDED.description,
-           price_paise = EXCLUDED.price_paise,
-           mrp_paise = EXCLUDED.mrp_paise,
-           metadata = EXCLUDED.metadata,
-           status = 'PUBLISHED',
-           is_active = true,
-           updated_at = NOW()`,
+         ON CONFLICT (id) DO NOTHING`,
         [
           def.courseId,
           def.title,
@@ -365,7 +589,7 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
         [def.pathwayId, def.courseId]
       );
 
-      // 4. Upsert 6 Modules (120 hours total) & link to Course
+      // 4. Insert 6 Modules (120 hours total) & link to Course
       for (let idx = 0; idx < def.modules.length; idx++) {
         const mod = def.modules[idx];
         const modId = `mod_${def.pathwayId.replace(/^pwy_/, "")}_m${idx + 1}`;
@@ -373,42 +597,25 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
         await client.query(
           `INSERT INTO public.modules (id, title, slug, description, status, is_active)
            VALUES ($1, $2, $3, $4, 'PUBLISHED', true)
-           ON CONFLICT (id) DO UPDATE SET
-             title = EXCLUDED.title,
-             slug = EXCLUDED.slug,
-             description = EXCLUDED.description,
-             status = 'PUBLISHED',
-             is_active = true,
-             updated_at = NOW()`,
+           ON CONFLICT (id) DO NOTHING`,
           [modId, mod.title, modSlug, mod.description]
         );
         await client.query(
           `INSERT INTO public.course_modules (course_id, module_id, position)
            VALUES ($1, $2, $3)
-           ON CONFLICT (course_id, module_id) DO UPDATE SET
-             position = EXCLUDED.position`,
+           ON CONFLICT (course_id, module_id) DO NOTHING`,
           [def.courseId, modId, idx + 1]
         );
       }
 
-      // 5. Upsert Offerings Pricing (₹988 incl. 18% GST)
+      // 5. Insert Offerings Pricing (₹988 incl. 18% GST) if not already present
       await client.query(
         `INSERT INTO public.offerings_pricing
            (item_type, item_id, title, description, slug, price_paise, mrp_paise, currency, is_free, is_active, is_public, metadata)
          VALUES
-           ('PATHWAY', $1, $2, $3, $4, $5, $6, 'INR', false, true, true, $7::jsonb)
-         ON CONFLICT (item_type, item_id) DO UPDATE SET
-           title = EXCLUDED.title,
-           description = EXCLUDED.description,
-           slug = EXCLUDED.slug,
-           price_paise = EXCLUDED.price_paise,
-           mrp_paise = EXCLUDED.mrp_paise,
-           is_free = false,
-           is_active = true,
-           is_public = true,
-           metadata = EXCLUDED.metadata,
-           updated_at = NOW()`,
-        [def.pathwayId, def.title, def.shortDescription, def.slug, def.pricePaise, def.mrpPaise, metadataJson]
+           ('PATHWAY', $1, $2, $3, $4, $5, $6, 'INR', false, true, $7, $8::jsonb)
+         ON CONFLICT (item_type, item_id) DO NOTHING`,
+        [def.pathwayId, def.title, def.shortDescription, def.slug, def.pricePaise, def.mrpPaise, isPublic, metadataJson]
       );
 
       synced++;
