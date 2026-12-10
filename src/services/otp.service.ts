@@ -48,10 +48,8 @@ export const otpService = {
         (!process.env.OTP_PROVIDER ||
           process.env.OTP_PROVIDER.toUpperCase() === "MOCK"));
 
-    // Generate real 4-digit numeric verification code (or 0000/DEFAULT_OTP in mock mode)
-    const otp = devMockOtp
-      ? "0000"
-      : isMock
+    // Generate real 4-digit numeric verification code (or DEFAULT_OTP in mock mode)
+    const otp = devMockOtp || isMock
       ? DEFAULT_OTP
       : Math.floor(1000 + Math.random() * 9000).toString();
 
@@ -78,7 +76,7 @@ export const otpService = {
       return {
         success: true,
         message: `Verification code dispatched to ${phone}`,
-        dummyOtp: "0000",
+        dummyOtp: DEFAULT_OTP,
         provider: "MOCK",
       };
     }

@@ -10,6 +10,23 @@ export interface RegisterInternshipInput {
   streamId?: string | null;
   streamName?: string | null;
   yearOfStudy: number;
+  selectedPathwayId?: string | null;
+  customProjectTitle?: string | null;
+}
+
+export interface AdminInternshipCourseInput {
+  title: string;
+  description?: string;
+  streamLabel?: string;
+  streamGroup?: string;
+  duration?: string;
+  pricePaise?: number;
+  eligibleProgramIds?: string[];
+  eligibleStreamIds?: string[];
+  excludeStreamIds?: string[];
+  highlights?: string[];
+  existingCourseId?: string | null;
+  isActive?: boolean;
 }
 
 export class ValidationError extends Error {
@@ -30,7 +47,7 @@ export const YEAR_OF_STUDY_OPTIONS = [
 
 export const internshipService = {
   async getOptions() {
-    const [collegesRes, programsRes, streamsRes] = await Promise.all([
+    const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
       pool.query(
         `SELECT id, name, short_name AS "shortName"
          FROM public.colleges
@@ -49,6 +66,25 @@ export const internshipService = {
          WHERE is_active = true
          ORDER BY sort_order ASC, name ASC`
       ),
+      pool.query(
+        `SELECT op.item_id AS "pathwayId",
+                op.slug,
+                op.title,
+                op.description,
+                op.price_paise AS "pricePaise",
+                op.mrp_paise AS "mrpPaise",
+                op.metadata
+         FROM public.offerings_pricing op
+         JOIN public.pathways p ON p.id = op.item_id
+         WHERE op.item_type = 'PATHWAY'
+           AND op.is_active = true
+           AND op.is_public = true
+           AND p.is_active = true
+           AND p.status = 'PUBLISHED'
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+           AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
+         ORDER BY op.created_at ASC, op.item_id ASC`
+      ),
     ]);
 
     const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
@@ -66,15 +102,39 @@ export const internshipService = {
       streams: streamsByProgram.get(p.id) || [],
     }));
 
+    const internshipCourses = coursesRes.rows.map((c) => {
+      const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
+      return {
+        pathwayId: c.pathwayId,
+        slug: c.slug,
+        title: c.title,
+        description: c.description || "",
+        pricePaise: Number(c.pricePaise) || 98800,
+        mrpPaise: Number(c.mrpPaise) || 299900,
+        basePaise: Number(meta.basePaise) || 83729,
+        gstPaise: Number(meta.gstPaise) || 15071,
+        gstRate: Number(meta.gstRate) || 18,
+        duration: meta.duration || "120 Hours (8–10 Weeks)",
+        streamGroup: meta.streamGroup || "GENERAL",
+        streamLabel: meta.streamLabel || "",
+        subject: meta.subject || null,
+        eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
+        eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
+        excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
+        highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
+      };
+    });
+
     return {
       colleges: collegesRes.rows,
       programs,
       yearOptions: YEAR_OF_STUDY_OPTIONS,
+      internshipCourses,
     };
   },
 
   async getMyRegistration(userId: string) {
-    const [regRes, userRes] = await Promise.all([
+    const [regRes, userRes, enrollmentRes] = await Promise.all([
       pool.query(
         `SELECT id,
                 user_id AS "userId",
@@ -85,6 +145,8 @@ export const internshipService = {
                 stream_id AS "streamId",
                 stream_name AS "streamName",
                 year_of_study AS "yearOfStudy",
+                selected_pathway_id AS "selectedPathwayId",
+                selected_pathway_title AS "selectedPathwayTitle",
                 created_at AS "createdAt",
                 updated_at AS "updatedAt"
          FROM public.internship_registrations
@@ -97,6 +159,25 @@ export const internshipService = {
                 branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy"
          FROM public.users
          WHERE id = $1
+         LIMIT 1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT e.id AS "enrollmentId",
+                e.pathway_id AS "pathwayId",
+                e.order_id AS "orderId",
+                e.payment_id AS "paymentId",
+                e.enrolled_at AS "enrolledAt",
+                o.order_number AS "orderNumber",
+                o.total_paise AS "totalPaise"
+         FROM public.enrollments e
+         JOIN public.offerings_pricing op
+           ON op.item_type = 'PATHWAY' AND op.item_id = e.pathway_id
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LEFT JOIN public.orders o ON o.id = e.order_id
+         WHERE e.user_id = $1
+           AND e.status = 'ACTIVE'
+         ORDER BY e.created_at DESC
          LIMIT 1`,
         [userId]
       ),
@@ -140,6 +221,7 @@ export const internshipService = {
 
     return {
       registration: regRes.rows[0] || null,
+      enrollment: enrollmentRes.rows[0] || null,
       prefill: {
         name: user.name || "",
         phone: user.phone || "",
@@ -233,14 +315,44 @@ export const internshipService = {
       throw new ValidationError("Name must be 150 characters or fewer");
     }
 
+    let resolvedPathwayId: string | null = input.selectedPathwayId ? input.selectedPathwayId.trim() : null;
+    let resolvedPathwayTitle: string | null = null;
+    const customProjectTitle = input.customProjectTitle ? input.customProjectTitle.trim() : "";
+
+    if (resolvedPathwayId === "other_project" || resolvedPathwayId === "pwy_int_custom_project") {
+      if (customProjectTitle.length < 2 || customProjectTitle.length > 200) {
+        throw new ValidationError("Please enter your preferred project topic (2 to 200 characters)");
+      }
+      resolvedPathwayId = "pwy_int_custom_project";
+      resolvedPathwayTitle = customProjectTitle;
+    } else if (resolvedPathwayId) {
+      const pwyRes = await pool.query(
+        `SELECT p.id, p.title
+         FROM public.pathways p
+         JOIN public.offerings_pricing op
+           ON op.item_type = 'PATHWAY' AND op.item_id = p.id
+         WHERE p.id = $1
+           AND p.is_active = true
+           AND p.status = 'PUBLISHED'
+           AND op.is_active = true
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LIMIT 1`,
+        [resolvedPathwayId]
+      );
+      if (!pwyRes.rows[0]) {
+        throw new ValidationError("Selected internship course was not found or is inactive");
+      }
+      resolvedPathwayTitle = pwyRes.rows[0].title;
+    }
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
       const upsertRes = await client.query(
         `INSERT INTO public.internship_registrations
-           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, selected_pathway_id, selected_pathway_title, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
            college_id = EXCLUDED.college_id,
            college_name = EXCLUDED.college_name,
@@ -249,6 +361,8 @@ export const internshipService = {
            stream_id = EXCLUDED.stream_id,
            stream_name = EXCLUDED.stream_name,
            year_of_study = EXCLUDED.year_of_study,
+           selected_pathway_id = COALESCE(EXCLUDED.selected_pathway_id, public.internship_registrations.selected_pathway_id),
+           selected_pathway_title = COALESCE(EXCLUDED.selected_pathway_title, public.internship_registrations.selected_pathway_title),
            updated_at = NOW()
          RETURNING
            id,
@@ -260,6 +374,8 @@ export const internshipService = {
            stream_id AS "streamId",
            stream_name AS "streamName",
            year_of_study AS "yearOfStudy",
+           selected_pathway_id AS "selectedPathwayId",
+           selected_pathway_title AS "selectedPathwayTitle",
            created_at AS "createdAt",
            updated_at AS "updatedAt"`,
         [
@@ -271,19 +387,21 @@ export const internshipService = {
           resolvedStreamId,
           resolvedStreamName,
           yearOfStudy,
+          resolvedPathwayId,
+          resolvedPathwayTitle,
         ]
       );
 
       await client.query(
         `UPDATE public.users
          SET
-           name = CASE WHEN NULLIF(TRIM(name), '') IS NULL AND $2 <> '' THEN $2 ELSE name END,
-           college_id = CASE WHEN college_id IS NULL THEN $3 ELSE college_id END,
-           college_name = CASE WHEN NULLIF(TRIM(college_name), '') IS NULL THEN $4 ELSE college_name END,
-           program_id = CASE WHEN program_id IS NULL THEN $5 ELSE program_id END,
-           stream_id = CASE WHEN stream_id IS NULL THEN $6 ELSE stream_id END,
-           year_of_study = CASE WHEN year_of_study IS NULL THEN $7 ELSE year_of_study END,
-           program_source = CASE WHEN program_source IS NULL AND $5 IS NOT NULL THEN 'self_reported' ELSE program_source END,
+           name = CASE WHEN NULLIF(TRIM($2::varchar), '') IS NOT NULL THEN $2 ELSE name END,
+           college_id = $3,
+           college_name = $4,
+           program_id = $5,
+           stream_id = $6,
+           year_of_study = $7,
+           program_source = CASE WHEN $5::varchar IS NOT NULL THEN 'self_reported' ELSE program_source END,
            updated_at = NOW()
          WHERE id = $1`,
         [
@@ -325,6 +443,8 @@ export const internshipService = {
                 r.stream_id AS "streamId",
                 r.stream_name AS "streamName",
                 r.year_of_study AS "yearOfStudy",
+                r.selected_pathway_id AS "selectedPathwayId",
+                r.selected_pathway_title AS "selectedPathwayTitle",
                 r.created_at AS "createdAt",
                 r.updated_at AS "updatedAt"
          FROM public.internship_registrations r
@@ -342,5 +462,264 @@ export const internshipService = {
       limit: safeLimit,
       offset: safeOffset,
     };
+  },
+
+  async listAdminCourses() {
+    const [coursesRes, existingCoursesRes, programsRes, streamsRes] = await Promise.all([
+      pool.query(
+        `SELECT op.id AS "pricingId",
+                op.item_id AS "pathwayId",
+                op.slug,
+                op.title,
+                op.description,
+                op.price_paise AS "pricePaise",
+                op.mrp_paise AS "mrpPaise",
+                op.is_active AS "isActive",
+                op.is_public AS "isPublic",
+                op.metadata,
+                pc.course_id AS "linkedCourseId",
+                c.title AS "linkedCourseTitle"
+         FROM public.offerings_pricing op
+         JOIN public.pathways p ON p.id = op.item_id
+         LEFT JOIN public.pathway_courses pc ON pc.pathway_id = p.id
+         LEFT JOIN public.courses c ON c.id = pc.course_id
+         WHERE op.item_type = 'PATHWAY'
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+           AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
+         ORDER BY op.is_active DESC, op.created_at ASC, op.item_id ASC`
+      ),
+      pool.query(
+        `SELECT id, title, slug, status, is_active AS "isActive"
+         FROM public.courses
+         WHERE is_active = true
+         ORDER BY title ASC`
+      ),
+      pool.query(
+        `SELECT id, code, name, sort_order AS "sortOrder"
+         FROM public.programs
+         WHERE is_active = true
+         ORDER BY sort_order ASC, name ASC`
+      ),
+      pool.query(
+        `SELECT id, program_id AS "programId", name, sort_order AS "sortOrder"
+         FROM public.program_streams
+         WHERE is_active = true
+         ORDER BY sort_order ASC, name ASC`
+      ),
+    ]);
+
+    const streamsByProgram = new Map<string, Array<{ id: string; name: string }>>();
+    for (const s of streamsRes.rows) {
+      const list = streamsByProgram.get(s.programId) || [];
+      list.push({ id: s.id, name: s.name });
+      streamsByProgram.set(s.programId, list);
+    }
+
+    const courses = coursesRes.rows.map((r) => {
+      const meta = (r.metadata && typeof r.metadata === "object" ? r.metadata : {}) as Record<string, any>;
+      return {
+        pricingId: r.pricingId,
+        pathwayId: r.pathwayId,
+        slug: r.slug,
+        title: r.title,
+        description: r.description || "",
+        pricePaise: Number(r.pricePaise) || 98800,
+        mrpPaise: Number(r.mrpPaise) || 299900,
+        isActive: Boolean(r.isActive),
+        isPublic: Boolean(r.isPublic),
+        linkedCourseId: r.linkedCourseId || null,
+        linkedCourseTitle: r.linkedCourseTitle || null,
+        streamLabel: meta.streamLabel || "",
+        streamGroup: meta.streamGroup || "GENERAL",
+        duration: meta.duration || "120 Hours (8–10 Weeks)",
+        eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
+        eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
+        excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
+        highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
+      };
+    });
+
+    return {
+      courses,
+      existingCourses: existingCoursesRes.rows,
+      programs: programsRes.rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        streams: streamsByProgram.get(p.id) || [],
+      })),
+    };
+  },
+
+  async createAdminCourse(input: AdminInternshipCourseInput) {
+    const title = (input.title || "").trim();
+    if (title.length < 2 || title.length > 240) {
+      throw new ValidationError("Course title must be between 2 and 240 characters");
+    }
+
+    const pricePaise = Number.isFinite(Number(input.pricePaise)) && Number(input.pricePaise) >= 0
+      ? Math.round(Number(input.pricePaise))
+      : 98800;
+    const basePaise = Math.round(pricePaise / 1.18);
+    const gstPaise = pricePaise - basePaise;
+
+    const slugBase = title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 60);
+    const suffix = Date.now().toString(36).slice(-5);
+    const pathwayId = `pwy_int_${slugBase.slice(0, 28)}_${suffix}`;
+    const slug = `internship-${slugBase}-${suffix}`;
+    const description = (input.description || "").trim() || `${title} — 120-hour structured internship project.`;
+
+    const metadataJson = JSON.stringify({
+      isInternship: true,
+      streamGroup: input.streamGroup || "GENERAL",
+      streamLabel: (input.streamLabel || "").trim() || "Internship Track",
+      eligibleProgramIds: Array.isArray(input.eligibleProgramIds) ? input.eligibleProgramIds : [],
+      eligibleStreamIds: Array.isArray(input.eligibleStreamIds) ? input.eligibleStreamIds : [],
+      excludeStreamIds: Array.isArray(input.excludeStreamIds) ? input.excludeStreamIds : [],
+      duration: (input.duration || "").trim() || "120 Hours (8–10 Weeks)",
+      totalHours: 120,
+      basePaise,
+      gstPaise,
+      gstRate: 18,
+      highlights: Array.isArray(input.highlights) ? input.highlights : [],
+    });
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      await client.query(
+        `INSERT INTO public.pathways (id, title, slug, short_description, description, price_paise, status, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, 'PUBLISHED', $7)`,
+        [pathwayId, title, slug, description.slice(0, 480), description, pricePaise, input.isActive !== false]
+      );
+
+      let linkedCourseId = input.existingCourseId ? input.existingCourseId.trim() : "";
+      if (linkedCourseId) {
+        const crsCheck = await client.query(`SELECT id FROM public.courses WHERE id = $1 LIMIT 1`, [linkedCourseId]);
+        if (!crsCheck.rows[0]) {
+          throw new ValidationError("Selected existing course was not found");
+        }
+      } else {
+        linkedCourseId = `crs_int_${slugBase.slice(0, 28)}_${suffix}`;
+        await client.query(
+          `INSERT INTO public.courses (id, title, slug, short_description, description, price_paise, mrp_paise, metadata, status, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'PUBLISHED', $9)`,
+          [linkedCourseId, title, `${slug}-course`, description.slice(0, 480), description, pricePaise, 299900, metadataJson, input.isActive !== false]
+        );
+      }
+
+      await client.query(
+        `INSERT INTO public.pathway_courses (pathway_id, course_id, position)
+         VALUES ($1, $2, 1)
+         ON CONFLICT (pathway_id, course_id) DO NOTHING`,
+        [pathwayId, linkedCourseId]
+      );
+
+      await client.query(
+        `INSERT INTO public.offerings_pricing
+           (item_type, item_id, title, description, slug, price_paise, mrp_paise, currency, is_free, is_active, is_public, metadata)
+         VALUES
+           ('PATHWAY', $1, $2, $3, $4, $5, 299900, 'INR', false, $6, true, $7::jsonb)`,
+        [pathwayId, title, description, slug, pricePaise, input.isActive !== false, metadataJson]
+      );
+
+      await client.query("COMMIT");
+      return { pathwayId, slug, title, linkedCourseId };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  },
+
+  async updateAdminCourse(pathwayId: string, input: Partial<AdminInternshipCourseInput>) {
+    const existingRes = await pool.query(
+      `SELECT op.item_id AS "pathwayId", op.title, op.description, op.price_paise AS "pricePaise",
+              op.is_active AS "isActive", op.metadata
+       FROM public.offerings_pricing op
+       WHERE op.item_type = 'PATHWAY' AND op.item_id = $1
+         AND (op.metadata->>'isInternship')::boolean IS TRUE
+       LIMIT 1`,
+      [pathwayId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new ValidationError("Internship course not found");
+    }
+
+    const nextTitle = input.title !== undefined ? input.title.trim() : existing.title;
+    if (!nextTitle || nextTitle.length < 2 || nextTitle.length > 240) {
+      throw new ValidationError("Course title must be between 2 and 240 characters");
+    }
+
+    const nextDesc = input.description !== undefined ? input.description.trim() : (existing.description || "");
+    const nextPricePaise =
+      input.pricePaise !== undefined && Number.isFinite(Number(input.pricePaise)) && Number(input.pricePaise) >= 0
+        ? Math.round(Number(input.pricePaise))
+        : Number(existing.pricePaise);
+    const basePaise = Math.round(nextPricePaise / 1.18);
+    const gstPaise = nextPricePaise - basePaise;
+    const nextActive = input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existing.isActive);
+
+    const prevMeta = (existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {}) as Record<string, any>;
+    const nextMeta = {
+      ...prevMeta,
+      isInternship: true,
+      streamGroup: input.streamGroup !== undefined ? input.streamGroup : prevMeta.streamGroup,
+      streamLabel: input.streamLabel !== undefined ? input.streamLabel.trim() : prevMeta.streamLabel,
+      duration: input.duration !== undefined ? input.duration.trim() : prevMeta.duration,
+      eligibleProgramIds: input.eligibleProgramIds !== undefined ? input.eligibleProgramIds : (prevMeta.eligibleProgramIds || []),
+      eligibleStreamIds: input.eligibleStreamIds !== undefined ? input.eligibleStreamIds : (prevMeta.eligibleStreamIds || []),
+      excludeStreamIds: input.excludeStreamIds !== undefined ? input.excludeStreamIds : (prevMeta.excludeStreamIds || []),
+      highlights: input.highlights !== undefined ? input.highlights : (prevMeta.highlights || []),
+      basePaise,
+      gstPaise,
+      gstRate: 18,
+    };
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      await client.query(
+        `UPDATE public.pathways
+         SET title = $2, short_description = $3, description = $4, price_paise = $5, is_active = $6, updated_at = NOW()
+         WHERE id = $1`,
+        [pathwayId, nextTitle, nextDesc.slice(0, 480), nextDesc, nextPricePaise, nextActive]
+      );
+
+      await client.query(
+        `UPDATE public.offerings_pricing
+         SET title = $2, description = $3, price_paise = $4, is_active = $5, metadata = $6::jsonb, updated_at = NOW()
+         WHERE item_type = 'PATHWAY' AND item_id = $1`,
+        [pathwayId, nextTitle, nextDesc, nextPricePaise, nextActive, JSON.stringify(nextMeta)]
+      );
+
+      if (input.existingCourseId) {
+        const crsCheck = await client.query(`SELECT id FROM public.courses WHERE id = $1 LIMIT 1`, [input.existingCourseId]);
+        if (!crsCheck.rows[0]) {
+          throw new ValidationError("Selected existing course was not found");
+        }
+        await client.query(`DELETE FROM public.pathway_courses WHERE pathway_id = $1`, [pathwayId]);
+        await client.query(
+          `INSERT INTO public.pathway_courses (pathway_id, course_id, position) VALUES ($1, $2, 1)`,
+          [pathwayId, input.existingCourseId]
+        );
+      }
+
+      await client.query("COMMIT");
+      return { pathwayId, title: nextTitle, pricePaise: nextPricePaise, isActive: nextActive };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 };

@@ -1,5 +1,7 @@
 import { pool, db } from "../db";
 import { seedProgramsAndStreams } from "./seed-programs";
+import { syncVerifiedColleges } from "./seed-verified-colleges";
+import { syncInternshipCourses } from "./seed-internship-courses";
 import path from "path";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { studentSurveySchema } from "../constants/defaultSurvey";
@@ -1519,6 +1521,34 @@ export async function initializeDatabase() {
     `);
 
     await seedProgramsAndStreams();
+
+    try {
+      await pool.query(`
+        ALTER TABLE "public"."internship_registrations" ADD COLUMN IF NOT EXISTS "selected_pathway_id" varchar(50);
+        ALTER TABLE "public"."internship_registrations" ADD COLUMN IF NOT EXISTS "selected_pathway_title" varchar(250);
+        DO $$ BEGIN
+          ALTER TABLE "public"."internship_registrations"
+            ADD CONSTRAINT "fk_internship_reg_pathway"
+            FOREIGN KEY ("selected_pathway_id") REFERENCES "public"."pathways"("id") ON DELETE SET NULL;
+        EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+      `);
+    } catch (colErr) {
+      console.warn("[DB-INIT] Warning adding selected_pathway columns to internship_registrations:", colErr);
+    }
+
+    try {
+      const colStats = await syncVerifiedColleges();
+      console.log("[DB-INIT] ✅ Verified colleges synced:", colStats);
+    } catch (colSyncErr) {
+      console.warn("[DB-INIT] Warning running syncVerifiedColleges:", colSyncErr);
+    }
+
+    try {
+      const courseStats = await syncInternshipCourses();
+      console.log("[DB-INIT] ✅ Internship courses & ₹988 offerings synced:", courseStats);
+    } catch (crsSyncErr) {
+      console.warn("[DB-INIT] Warning running syncInternshipCourses:", crsSyncErr);
+    }
 
     if (process.env.RUN_LEGACY_TYPE_BACKFILL === "true") {
       await execSqlSafe("backfill_legacy_lesson_types", LEGACY_BACKFILL_UPDATE_SQL);
