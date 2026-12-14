@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Request, Response } from "express";
 import type { CustomRequest } from "../middleware/auth";
 import { internshipService, ValidationError } from "../services/internship.service";
@@ -113,6 +114,49 @@ export const internshipController = {
       }
       console.error("Failed to update internship course:", err);
       res.status(500).json({ error: "Failed to update internship course" });
+    }
+  },
+
+  async sheetSync(req: Request, res: Response): Promise<void> {
+    try {
+      const expectedSecret = (process.env.GOOGLE_SHEET_WEBHOOK_SECRET || "").trim();
+      if (!expectedSecret) {
+        res.status(503).json({ error: "Google Sheet webhook secret is not configured" });
+        return;
+      }
+
+      const providedHeader = req.headers["x-webhook-secret"];
+      const providedSecret = Array.isArray(providedHeader) ? providedHeader[0] : providedHeader || "";
+      const expectedBuf = Buffer.from(expectedSecret, "utf8");
+      const providedBuf = Buffer.from(providedSecret, "utf8");
+
+      if (
+        providedBuf.length !== expectedBuf.length ||
+        !crypto.timingSafeEqual(providedBuf, expectedBuf)
+      ) {
+        res.status(401).json({ error: "Unauthorized webhook request" });
+        return;
+      }
+
+      const body = req.body || {};
+      const result = await internshipService.syncFromGoogleSheet({
+        fullName: typeof body.fullName === "string" ? body.fullName : undefined,
+        name: typeof body.name === "string" ? body.name : undefined,
+        collegeName: typeof body.collegeName === "string" ? body.collegeName : undefined,
+        college: typeof body.college === "string" ? body.college : undefined,
+        yearOfStudy: body.yearOfStudy ?? body.currentYearOfStudy,
+        academicBranch: typeof body.academicBranch === "string" ? body.academicBranch : undefined,
+        branch: typeof body.branch === "string" ? body.branch : undefined,
+        whatsappNumber: typeof body.whatsappNumber === "string" ? body.whatsappNumber : undefined,
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+        email: typeof body.email === "string" ? body.email : undefined,
+        emailAddress: typeof body.emailAddress === "string" ? body.emailAddress : undefined,
+      });
+
+      res.status(200).json(result);
+    } catch (err) {
+      console.error("Failed to sync Google Sheet internship row:", err);
+      res.status(500).json({ error: "Failed to sync Google Sheet row" });
     }
   },
 };

@@ -1,0 +1,84 @@
+import assert from "assert";
+import { matchCollegeText, type DbCollegeRow } from "../utils/college-matcher";
+import {
+  mapGoogleFormAcademicBranch,
+  parseGoogleFormYearOfStudy,
+} from "../services/internship.service";
+
+const sampleDbColleges: DbCollegeRow[] = [
+  {
+    id: "col_rkmv",
+    name: "Rajkiya Kanya Mahavidyalaya (RKMV), Shimla",
+    shortName: "RKMV Shimla",
+    slug: "rkmv-shimla",
+  },
+  {
+    id: "col_kullu",
+    name: "Government Degree College, Kullu",
+    shortName: "GDC Kullu",
+    slug: "gdc-kullu",
+  },
+  {
+    id: "col_sanjauli",
+    name: "Center of Excellence, Government College Sanjauli",
+    shortName: "GDC Sanjauli",
+    slug: "gdc-sanjauli",
+  },
+];
+
+// 1. College matching tests (exact, alias, messy real sheet values, ambiguous, junk, unknown)
+assert.strictEqual(matchCollegeText("RKMV", sampleDbColleges).collegeId, "col_rkmv");
+assert.strictEqual(matchCollegeText("RKMV shimla", sampleDbColleges).collegeId, "col_rkmv");
+assert.strictEqual(matchCollegeText("RKMV lakkar bazar", sampleDbColleges).collegeId, "col_rkmv");
+assert.strictEqual(matchCollegeText("Gc kullu", sampleDbColleges).collegeId, "col_kullu");
+assert.strictEqual(matchCollegeText("G.C. Kullu", sampleDbColleges).collegeId, "col_kullu");
+assert.strictEqual(matchCollegeText("GDC Sanjauli", sampleDbColleges).collegeId, "col_sanjauli");
+
+// Ambiguous / generic -> should not force a wrong collegeId
+assert.strictEqual(matchCollegeText("Shimla", sampleDbColleges).collegeId, null);
+assert.strictEqual(matchCollegeText("Government College", sampleDbColleges).collegeId, null);
+
+// Junk -> cleared
+assert.strictEqual(matchCollegeText("test", sampleDbColleges).collegeName, null);
+assert.strictEqual(matchCollegeText("a", sampleDbColleges).collegeName, null);
+
+// Unlisted college -> collegeId null, preserves trimmed name
+const unlisted = matchCollegeText("Shoolini University Solan", sampleDbColleges);
+assert.strictEqual(unlisted.collegeId, null);
+assert.strictEqual(unlisted.collegeName, "Shoolini University Solan");
+
+// 2. Year of study parsing
+assert.strictEqual(parseGoogleFormYearOfStudy("1st Year"), 1);
+assert.strictEqual(parseGoogleFormYearOfStudy("2nd Year"), 2);
+assert.strictEqual(parseGoogleFormYearOfStudy("3rd Year"), 3);
+assert.strictEqual(parseGoogleFormYearOfStudy("4th Year"), 4);
+assert.strictEqual(parseGoogleFormYearOfStudy("Other"), 0);
+assert.strictEqual(parseGoogleFormYearOfStudy(""), null);
+
+// 3. Academic branch mapping
+assert.deepStrictEqual(mapGoogleFormAcademicBranch("BA – Arts & Humanities"), {
+  programId: "prg_ba",
+  streamId: null,
+});
+assert.deepStrictEqual(mapGoogleFormAcademicBranch("B.Com / BBA – Commerce & Management"), {
+  programId: "prg_bcom",
+  streamId: null,
+});
+assert.deepStrictEqual(
+  mapGoogleFormAcademicBranch("BCA – Computer Applications & Computer Science"),
+  { programId: "prg_bca", streamId: null }
+);
+assert.deepStrictEqual(
+  mapGoogleFormAcademicBranch("B.Sc. – Physics / Mathematics / Chemistry"),
+  { programId: "prg_bsc", streamId: null }
+);
+assert.deepStrictEqual(mapGoogleFormAcademicBranch("B.Sc. Medical – Botany / Zoology"), {
+  programId: "prg_bsc",
+  streamId: "str_bsc_med",
+});
+assert.deepStrictEqual(mapGoogleFormAcademicBranch("Biotechnology"), {
+  programId: "prg_bsc",
+  streamId: "str_bsc_biotech",
+});
+
+console.log("All Google Sheet sync matcher & mapper tests passed.");

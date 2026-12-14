@@ -1,5 +1,22 @@
 import { pool } from "../db";
+import { normalizePhone, toTitleCase } from "../helpers/formatters";
+import { matchCollegeText } from "../utils/college-matcher";
 import { matchProgramText } from "../utils/program-matcher";
+
+export interface GoogleSheetSyncInput {
+  fullName?: string | null;
+  name?: string | null;
+  collegeName?: string | null;
+  college?: string | null;
+  yearOfStudy?: string | number | null;
+  currentYearOfStudy?: string | number | null;
+  academicBranch?: string | null;
+  branch?: string | null;
+  whatsappNumber?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  emailAddress?: string | null;
+}
 
 export interface RegisterInternshipInput {
   studentName?: string | null;
@@ -722,4 +739,234 @@ export const internshipService = {
       client.release();
     }
   },
+
+  async syncFromGoogleSheet(input: GoogleSheetSyncInput) {
+    const rawPhone = input.whatsappNumber ?? input.phone ?? "";
+    const normalizedPhone = normalizePhone(String(rawPhone));
+    if (!normalizedPhone) {
+      return {
+        status: "skipped" as const,
+        reason: "invalid_or_missing_phone",
+      };
+    }
+    const tenDigitPhone = normalizedPhone.slice(-10);
+
+    const rawName = (input.fullName ?? input.name ?? "").trim();
+    const cleanName =
+      rawName.length >= 2 && !/^(test|na|n\/a|none|null)$/i.test(rawName)
+        ? toTitleCase(rawName).slice(0, 150)
+        : null;
+
+    const rawEmail = (input.email ?? input.emailAddress ?? "").trim().toLowerCase();
+    const cleanEmail =
+      rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+        ? rawEmail.slice(0, 255)
+        : null;
+
+    const parsedYear = parseGoogleFormYearOfStudy(input.yearOfStudy ?? input.currentYearOfStudy);
+    const rawBranch = (input.academicBranch ?? input.branch ?? "").trim();
+    const mappedBranch = mapGoogleFormAcademicBranch(rawBranch);
+
+    const rawCollege = (input.collegeName ?? input.college ?? "").trim();
+    const collegesRes = await pool.query<{
+      id: string;
+      name: string;
+      shortName: string | null;
+      slug: string;
+    }>(
+      `SELECT id, name, short_name AS "shortName", slug
+       FROM public.colleges
+       WHERE is_active = true`
+    );
+    const collegeMatch = matchCollegeText(rawCollege, collegesRes.rows);
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query<{
+        id: string;
+        phone: string;
+        name: string | null;
+        email: string | null;
+        collegeId: string | null;
+        collegeName: string | null;
+        programId: string | null;
+        streamId: string | null;
+        yearOfStudy: number | null;
+        branch: string | null;
+      }>(
+        `SELECT id, phone, name, email,
+                college_id AS "collegeId", college_name AS "collegeName",
+                program_id AS "programId", stream_id AS "streamId",
+                year_of_study AS "yearOfStudy", branch
+         FROM public.users
+         WHERE phone = $1 OR phone = $2
+         ORDER BY CASE WHEN phone = $1 THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [normalizedPhone, tenDigitPhone]
+      );
+
+      const existingUser = existingRes.rows[0];
+      if (!existingUser) {
+        const insertRes = await client.query<{ id: string }>(
+          `INSERT INTO public.users
+             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, program_source, signup_source)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'google_form', 'SURVEY')
+           RETURNING id`,
+          [
+            normalizedPhone,
+            cleanName,
+            cleanEmail,
+            collegeMatch.collegeId,
+            collegeMatch.collegeName,
+            mappedBranch.programId,
+            mappedBranch.streamId,
+            parsedYear,
+            rawBranch ? rawBranch.slice(0, 100) : null,
+          ]
+        );
+        await client.query("COMMIT");
+        return {
+          status: "created" as const,
+          userId: insertRes.rows[0].id,
+          phone: normalizedPhone,
+          collegeMatched: collegeMatch.matched,
+          collegeId: collegeMatch.collegeId,
+          programId: mappedBranch.programId,
+          streamId: mappedBranch.streamId,
+        };
+      }
+
+      const regCheck = await client.query<{ id: string }>(
+        `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
+        [existingUser.id]
+      );
+
+      const isPlaceholderName =
+        !existingUser.name ||
+        /^Learner \d{4}$/i.test(existingUser.name.trim()) ||
+        /^Student$/i.test(existingUser.name.trim());
+
+      if (regCheck.rows[0]) {
+        // Student already submitted /internship — preserve their verified academic details
+        await client.query(
+          `UPDATE public.users
+           SET
+             name = CASE WHEN $2::boolean AND $3::varchar IS NOT NULL THEN $3 ELSE name END,
+             email = COALESCE(NULLIF(TRIM(email), ''), $4),
+             updated_at = NOW()
+           WHERE id = $1`,
+          [existingUser.id, isPlaceholderName, cleanName, cleanEmail]
+        );
+        await client.query("COMMIT");
+        return {
+          status: "preserved_existing_registration" as const,
+          userId: existingUser.id,
+          phone: existingUser.phone,
+          collegeMatched: collegeMatch.matched,
+          collegeId: existingUser.collegeId,
+          programId: existingUser.programId,
+          streamId: existingUser.streamId,
+        };
+      }
+
+      await client.query(
+        `UPDATE public.users
+         SET
+           phone = $2,
+           name = CASE WHEN $3::boolean AND $4::varchar IS NOT NULL THEN $4 ELSE name END,
+           email = COALESCE(NULLIF(TRIM(email), ''), $5),
+           college_id = COALESCE(college_id, $6),
+           college_name = COALESCE(NULLIF(TRIM(college_name), ''), $7),
+           program_id = COALESCE(program_id, $8),
+           stream_id = COALESCE(stream_id, $9),
+           year_of_study = COALESCE(year_of_study, $10),
+           branch = COALESCE(NULLIF(TRIM(branch), ''), $11),
+           program_source = COALESCE(program_source, CASE WHEN $8::varchar IS NOT NULL THEN 'google_form' ELSE NULL END),
+           updated_at = NOW()
+         WHERE id = $1`,
+        [
+          existingUser.id,
+          normalizedPhone,
+          isPlaceholderName,
+          cleanName,
+          cleanEmail,
+          collegeMatch.collegeId,
+          collegeMatch.collegeName,
+          mappedBranch.programId,
+          mappedBranch.streamId,
+          parsedYear,
+          rawBranch ? rawBranch.slice(0, 100) : null,
+        ]
+      );
+
+      await client.query("COMMIT");
+      return {
+        status: "updated" as const,
+        userId: existingUser.id,
+        phone: normalizedPhone,
+        collegeMatched: collegeMatch.matched,
+        collegeId: existingUser.collegeId || collegeMatch.collegeId,
+        programId: existingUser.programId || mappedBranch.programId,
+        streamId: existingUser.streamId || mappedBranch.streamId,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  },
 };
+
+export function parseGoogleFormYearOfStudy(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 6 ? raw : null;
+  }
+  const text = String(raw).trim().toLowerCase();
+  if (!text) return null;
+  if (/^1(st)?(\s+year)?$/i.test(text)) return 1;
+  if (/^2(nd)?(\s+year)?$/i.test(text)) return 2;
+  if (/^3(rd)?(\s+year)?$/i.test(text)) return 3;
+  if (/^4(th)?(\s+year)?$/i.test(text)) return 4;
+  if (/^5(th)?(\s+year)?$/i.test(text)) return 5;
+  if (/^6(th)?(\s+year)?$/i.test(text)) return 6;
+  if (/other|pass(ed)?\s*out/i.test(text)) return 0;
+  const numMatch = text.match(/\b([1-6])\b/);
+  return numMatch ? Number(numMatch[1]) : null;
+}
+
+export function mapGoogleFormAcademicBranch(raw: string | null | undefined): {
+  programId: string | null;
+  streamId: string | null;
+} {
+  const text = (raw || "").trim().toLowerCase();
+  if (!text) return { programId: null, streamId: null };
+
+  if (text.startsWith("ba ") || text.startsWith("ba–") || text.startsWith("ba-") || text === "ba") {
+    return { programId: "prg_ba", streamId: null };
+  }
+  if (text.includes("b.com") || text.includes("bcom") || text.includes("bba")) {
+    return { programId: "prg_bcom", streamId: null };
+  }
+  if (text.includes("bca") || text.includes("computer applications")) {
+    return { programId: "prg_bca", streamId: null };
+  }
+  if (text.includes("biotech")) {
+    return { programId: "prg_bsc", streamId: "str_bsc_biotech" };
+  }
+  if (text.includes("b.sc. medical") || text.includes("bsc medical") || text.includes("botany / zoology")) {
+    return { programId: "prg_bsc", streamId: "str_bsc_med" };
+  }
+  if (text.includes("b.sc.") || text.includes("bsc") || text.includes("physics / mathematics / chemistry")) {
+    return { programId: "prg_bsc", streamId: null };
+  }
+
+  const fallback = matchProgramText(raw || "");
+  if (fallback.confidence === "high" && fallback.programId) {
+    return { programId: fallback.programId, streamId: fallback.streamId };
+  }
+  return { programId: null, streamId: null };
+}
