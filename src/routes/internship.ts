@@ -2,14 +2,16 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { internshipController } from "../controllers/internship.controller";
 import { authMiddleware, requireRole, type CustomRequest } from "../middleware/auth";
+import { getClientIp } from "../middleware/rate-limiter";
 
 export const internshipRouter: Router = Router();
 
 const optionsLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 60,
+  max: 1200,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => getClientIp(req),
   message: { error: "Too many requests, please try again in a minute." },
 });
 

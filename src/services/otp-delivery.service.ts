@@ -149,6 +149,7 @@ export class Fast2SMSDeliveryProvider implements OtpDeliveryProvider {
               "Content-Type": "application/json",
             },
             body: JSON.stringify(waPayload),
+            signal: AbortSignal.timeout(10000),
           });
 
           const waData: any = await waRes.json().catch(() => ({}));
@@ -182,6 +183,7 @@ export class Fast2SMSDeliveryProvider implements OtpDeliveryProvider {
           variables_values: payload.otp,
           numbers: cleanPhone,
         }),
+        signal: AbortSignal.timeout(10000),
       });
 
       const data: any = await res.json().catch(() => ({}));

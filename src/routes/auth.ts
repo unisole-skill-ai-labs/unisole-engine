@@ -83,7 +83,7 @@ const ssoExchangeLimiter = createRateLimiter({
 // Per-phone limiter counts FAILED attempts only (10 failures / 15 min) so successful logins never penalize retries.
 const passwordLoginIpLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
-  maxRequests: 200,
+  maxRequests: 1000,
   message: "Too many attempts from this network. Please try again in 15 minutes.",
 });
 

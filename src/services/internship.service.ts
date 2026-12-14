@@ -62,92 +62,119 @@ export const YEAR_OF_STUDY_OPTIONS = [
   { value: 0, label: "Other" },
 ] as const;
 
-export const internshipService = {
-  async getOptions() {
-    const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
-      pool.query(
-        `SELECT id, name, short_name AS "shortName"
-         FROM public.colleges
-         WHERE is_active = true
-         ORDER BY name ASC`
-      ),
-      pool.query(
-        `SELECT id, code, name, sort_order AS "sortOrder"
-         FROM public.programs
-         WHERE is_active = true
-         ORDER BY sort_order ASC, name ASC`
-      ),
-      pool.query(
-        `SELECT id, program_id AS "programId", name, sort_order AS "sortOrder"
-         FROM public.program_streams
-         WHERE is_active = true
-         ORDER BY sort_order ASC, name ASC`
-      ),
-      pool.query(
-        `SELECT op.item_id AS "pathwayId",
-                op.slug,
-                op.title,
-                op.description,
-                op.price_paise AS "pricePaise",
-                op.mrp_paise AS "mrpPaise",
-                op.metadata
-         FROM public.offerings_pricing op
-         JOIN public.pathways p ON p.id = op.item_id
-         WHERE op.item_type = 'PATHWAY'
-           AND op.is_active = true
-           AND op.is_public = true
-           AND p.is_active = true
-           AND p.status = 'PUBLISHED'
-           AND (op.metadata->>'isInternship')::boolean IS TRUE
-           AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
-         ORDER BY op.created_at ASC, op.item_id ASC`
-      ),
-    ]);
+const OPTIONS_CACHE_TTL_MS = 60 * 1000;
+type InternshipOptionsResult = Awaited<ReturnType<typeof fetchInternshipOptionsFromDb>>;
+let cachedOptions: { data: InternshipOptionsResult; expiresAt: number } | null = null;
+let optionsInFlight: Promise<InternshipOptionsResult> | null = null;
 
-    const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
-    for (const row of streamsRes.rows) {
-      const list = streamsByProgram.get(row.programId) || [];
-      list.push({ id: row.id, name: row.name, sortOrder: row.sortOrder });
-      streamsByProgram.set(row.programId, list);
-    }
+async function fetchInternshipOptionsFromDb() {
+  const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
+    pool.query(
+      `SELECT id, name, short_name AS "shortName"
+       FROM public.colleges
+       WHERE is_active = true
+       ORDER BY name ASC`
+    ),
+    pool.query(
+      `SELECT id, code, name, sort_order AS "sortOrder"
+       FROM public.programs
+       WHERE is_active = true
+       ORDER BY sort_order ASC, name ASC`
+    ),
+    pool.query(
+      `SELECT id, program_id AS "programId", name, sort_order AS "sortOrder"
+       FROM public.program_streams
+       WHERE is_active = true
+       ORDER BY sort_order ASC, name ASC`
+    ),
+    pool.query(
+      `SELECT op.item_id AS "pathwayId",
+              op.slug,
+              op.title,
+              op.description,
+              op.price_paise AS "pricePaise",
+              op.mrp_paise AS "mrpPaise",
+              op.metadata
+       FROM public.offerings_pricing op
+       JOIN public.pathways p ON p.id = op.item_id
+       WHERE op.item_type = 'PATHWAY'
+         AND op.is_active = true
+         AND op.is_public = true
+         AND p.is_active = true
+         AND p.status = 'PUBLISHED'
+         AND (op.metadata->>'isInternship')::boolean IS TRUE
+         AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
+       ORDER BY op.created_at ASC, op.item_id ASC`
+    ),
+  ]);
 
-    const programs = programsRes.rows.map((p) => ({
-      id: p.id,
-      code: p.code,
-      name: p.name,
-      sortOrder: p.sortOrder,
-      streams: streamsByProgram.get(p.id) || [],
-    }));
+  const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
+  for (const row of streamsRes.rows) {
+    const list = streamsByProgram.get(row.programId) || [];
+    list.push({ id: row.id, name: row.name, sortOrder: row.sortOrder });
+    streamsByProgram.set(row.programId, list);
+  }
 
-    const internshipCourses = coursesRes.rows.map((c) => {
-      const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
-      return {
-        pathwayId: c.pathwayId,
-        slug: c.slug,
-        title: c.title,
-        description: c.description || "",
-        pricePaise: Number(c.pricePaise) || 98800,
-        mrpPaise: Number(c.mrpPaise) || 299900,
-        basePaise: Number(meta.basePaise) || 83729,
-        gstPaise: Number(meta.gstPaise) || 15071,
-        gstRate: Number(meta.gstRate) || 18,
-        duration: meta.duration || "120 Hours (8–10 Weeks)",
-        streamGroup: meta.streamGroup || "GENERAL",
-        streamLabel: meta.streamLabel || "",
-        subject: meta.subject || null,
-        eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
-        eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
-        excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
-        highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
-      };
-    });
+  const programs = programsRes.rows.map((p) => ({
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    sortOrder: p.sortOrder,
+    streams: streamsByProgram.get(p.id) || [],
+  }));
 
+  const internshipCourses = coursesRes.rows.map((c) => {
+    const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
     return {
-      colleges: collegesRes.rows,
-      programs,
-      yearOptions: YEAR_OF_STUDY_OPTIONS,
-      internshipCourses,
+      pathwayId: c.pathwayId,
+      slug: c.slug,
+      title: c.title,
+      description: c.description || "",
+      pricePaise: Number(c.pricePaise) || 98800,
+      mrpPaise: Number(c.mrpPaise) || 299900,
+      basePaise: Number(meta.basePaise) || 83729,
+      gstPaise: Number(meta.gstPaise) || 15071,
+      gstRate: Number(meta.gstRate) || 18,
+      duration: meta.duration || "120 Hours (8–10 Weeks)",
+      streamGroup: meta.streamGroup || "GENERAL",
+      streamLabel: meta.streamLabel || "",
+      subject: meta.subject || null,
+      eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
+      eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
+      excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
+      highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
     };
+  });
+
+  return {
+    colleges: collegesRes.rows,
+    programs,
+    yearOptions: YEAR_OF_STUDY_OPTIONS,
+    internshipCourses,
+  };
+}
+
+export const internshipService = {
+  invalidateOptionsCache() {
+    cachedOptions = null;
+  },
+
+  async getOptions() {
+    const now = Date.now();
+    if (cachedOptions && now < cachedOptions.expiresAt) {
+      return cachedOptions.data;
+    }
+    if (!optionsInFlight) {
+      optionsInFlight = fetchInternshipOptionsFromDb()
+        .then((data) => {
+          cachedOptions = { data, expiresAt: Date.now() + OPTIONS_CACHE_TTL_MS };
+          return data;
+        })
+        .finally(() => {
+          optionsInFlight = null;
+        });
+    }
+    return optionsInFlight;
   },
 
   async getMyRegistration(userId: string) {
@@ -646,6 +673,7 @@ export const internshipService = {
       );
 
       await client.query("COMMIT");
+      this.invalidateOptionsCache();
       return { pathwayId, slug, title, linkedCourseId };
     } catch (err) {
       await client.query("ROLLBACK");
@@ -731,6 +759,7 @@ export const internshipService = {
       }
 
       await client.query("COMMIT");
+      this.invalidateOptionsCache();
       return { pathwayId, title: nextTitle, pricePaise: nextPricePaise, isActive: nextActive };
     } catch (err) {
       await client.query("ROLLBACK");
