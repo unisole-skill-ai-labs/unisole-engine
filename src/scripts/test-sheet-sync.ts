@@ -2,6 +2,8 @@ import assert from "assert";
 import { matchCollegeText, type DbCollegeRow } from "../utils/college-matcher";
 import {
   mapGoogleFormAcademicBranch,
+  mapGoogleFormSubjectToStreamId,
+  matchInternshipPathwayTitle,
   parseGoogleFormYearOfStudy,
 } from "../services/internship.service";
 
@@ -103,6 +105,30 @@ assert.deepStrictEqual(mapGoogleFormAcademicBranch("B.Sc. Medical – Botany / Z
 assert.deepStrictEqual(mapGoogleFormAcademicBranch("Biotechnology"), {
   programId: "prg_bsc",
   streamId: "str_bsc_biotech",
+});
+
+// 4. Subject -> B.Sc. stream mapping
+assert.strictEqual(mapGoogleFormSubjectToStreamId("Chemistry"), "str_bsc_chem");
+assert.strictEqual(mapGoogleFormSubjectToStreamId("Mathematics"), "str_bsc_math");
+assert.strictEqual(mapGoogleFormSubjectToStreamId("Physics"), "str_bsc_phy");
+
+// 5. Internship topic matching
+const sampleCourses = [
+  { pathwayId: "pwy_1", title: "Water Resources, Snowfall & Hydropower" },
+  { pathwayId: "pwy_2", title: "Molecular Property Prediction" },
+  { pathwayId: "pwy_3", title: "Machine Learning in Industry" },
+];
+assert.deepStrictEqual(
+  matchInternshipPathwayTitle("Water Resources, Snowfall & Hydropower", sampleCourses),
+  { selectedPathwayId: "pwy_1", customProjectTitle: null }
+);
+assert.deepStrictEqual(matchInternshipPathwayTitle("Other", sampleCourses), {
+  selectedPathwayId: "pwy_int_custom_project",
+  customProjectTitle: null,
+});
+assert.deepStrictEqual(matchInternshipPathwayTitle("My Custom AI Project", sampleCourses), {
+  selectedPathwayId: "pwy_int_custom_project",
+  customProjectTitle: "My Custom AI Project",
 });
 
 console.log("All Google Sheet sync matcher & mapper tests passed.");

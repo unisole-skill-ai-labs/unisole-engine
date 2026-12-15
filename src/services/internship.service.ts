@@ -16,6 +16,8 @@ export interface GoogleSheetSyncInput {
   phone?: string | null;
   email?: string | null;
   emailAddress?: string | null;
+  subject?: string | null;
+  preferredProject?: string | null;
 }
 
 export interface RegisterInternshipInput {
@@ -200,7 +202,8 @@ export const internshipService = {
       ),
       pool.query(
         `SELECT id, name, phone, college_id AS "collegeId", college_name AS "collegeName",
-                branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy"
+                branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy",
+                metadata
          FROM public.users
          WHERE id = $1
          LIMIT 1`,
@@ -263,6 +266,14 @@ export const internshipService = {
       }
     }
 
+    const gfPrefill =
+      user.metadata && typeof user.metadata === "object" && user.metadata.googleFormPrefill
+        ? (user.metadata.googleFormPrefill as {
+            selectedPathwayId?: string | null;
+            customProjectTitle?: string | null;
+          })
+        : null;
+
     return {
       registration: regRes.rows[0] || null,
       enrollment: enrollmentRes.rows[0] || null,
@@ -275,6 +286,8 @@ export const internshipService = {
         streamId: suggestedStreamId,
         yearOfStudy: suggestedYear,
         legacyBranch: user.branch || "",
+        selectedPathwayId: gfPrefill?.selectedPathwayId || null,
+        customProjectTitle: gfPrefill?.customProjectTitle || null,
       },
     };
   },
@@ -795,6 +808,21 @@ export const internshipService = {
     const parsedYear = parseGoogleFormYearOfStudy(input.yearOfStudy ?? input.currentYearOfStudy);
     const rawBranch = (input.academicBranch ?? input.branch ?? "").trim();
     const mappedBranch = mapGoogleFormAcademicBranch(rawBranch);
+    const resolvedStreamId =
+      mappedBranch.streamId ||
+      (mappedBranch.programId === "prg_bsc" ? mapGoogleFormSubjectToStreamId(input.subject) : null);
+
+    const rawProject = (input.preferredProject ?? "").trim();
+    const options = await this.getOptions();
+    const resolvedProject = matchInternshipPathwayTitle(rawProject, options.internshipCourses);
+    const metadataPatch = resolvedProject.selectedPathwayId
+      ? JSON.stringify({
+          googleFormPrefill: {
+            selectedPathwayId: resolvedProject.selectedPathwayId,
+            customProjectTitle: resolvedProject.customProjectTitle,
+          },
+        })
+      : null;
 
     const rawCollege = (input.collegeName ?? input.college ?? "").trim();
     const collegesRes = await pool.query<{
@@ -840,8 +868,8 @@ export const internshipService = {
       if (!existingUser) {
         const insertRes = await client.query<{ id: string }>(
           `INSERT INTO public.users
-             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, program_source, signup_source)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'google_form', 'SURVEY')
+             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, program_source, signup_source, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'google_form', 'SURVEY', COALESCE($10::jsonb, '{}'::jsonb))
            RETURNING id`,
           [
             normalizedPhone,
@@ -850,9 +878,10 @@ export const internshipService = {
             collegeMatch.collegeId,
             collegeMatch.collegeName,
             mappedBranch.programId,
-            mappedBranch.streamId,
+            resolvedStreamId,
             parsedYear,
             rawBranch ? rawBranch.slice(0, 100) : null,
+            metadataPatch,
           ]
         );
         await client.query("COMMIT");
@@ -863,7 +892,8 @@ export const internshipService = {
           collegeMatched: collegeMatch.matched,
           collegeId: collegeMatch.collegeId,
           programId: mappedBranch.programId,
-          streamId: mappedBranch.streamId,
+          streamId: resolvedStreamId,
+          selectedPathwayId: resolvedProject.selectedPathwayId,
         };
       }
 
@@ -913,6 +943,10 @@ export const internshipService = {
            year_of_study = COALESCE(year_of_study, $10),
            branch = COALESCE(NULLIF(TRIM(branch), ''), $11),
            program_source = COALESCE(program_source, CASE WHEN $8::varchar IS NOT NULL THEN 'google_form' ELSE NULL END),
+           metadata = CASE
+             WHEN $12::jsonb IS NOT NULL THEN COALESCE(metadata, '{}'::jsonb) || $12::jsonb
+             ELSE metadata
+           END,
            updated_at = NOW()
          WHERE id = $1`,
         [
@@ -924,9 +958,10 @@ export const internshipService = {
           collegeMatch.collegeId,
           collegeMatch.collegeName,
           mappedBranch.programId,
-          mappedBranch.streamId,
+          resolvedStreamId,
           parsedYear,
           rawBranch ? rawBranch.slice(0, 100) : null,
+          metadataPatch,
         ]
       );
 
@@ -938,7 +973,8 @@ export const internshipService = {
         collegeMatched: collegeMatch.matched,
         collegeId: existingUser.collegeId || collegeMatch.collegeId,
         programId: existingUser.programId || mappedBranch.programId,
-        streamId: existingUser.streamId || mappedBranch.streamId,
+        streamId: existingUser.streamId || resolvedStreamId,
+        selectedPathwayId: resolvedProject.selectedPathwayId,
       };
     } catch (err) {
       await client.query("ROLLBACK");
@@ -998,4 +1034,55 @@ export function mapGoogleFormAcademicBranch(raw: string | null | undefined): {
     return { programId: fallback.programId, streamId: fallback.streamId };
   }
   return { programId: null, streamId: null };
+}
+
+export function mapGoogleFormSubjectToStreamId(raw: string | null | undefined): string | null {
+  const text = (raw || "").trim().toLowerCase();
+  if (!text) return null;
+  if (text.includes("phys")) return "str_bsc_phy";
+  if (text.includes("math")) return "str_bsc_math";
+  if (text.includes("chem")) return "str_bsc_chem";
+  if (text.includes("botan") || text.includes("zoolog") || text.includes("medical")) return "str_bsc_med";
+  if (text.includes("biotech")) return "str_bsc_biotech";
+  return null;
+}
+
+function normTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function matchInternshipPathwayTitle(
+  rawProject: string | null | undefined,
+  courses: Array<{ pathwayId: string; title: string }>
+): { selectedPathwayId: string | null; customProjectTitle: string | null } {
+  const trimmed = (rawProject || "").trim();
+  const normalized = normTitle(trimmed);
+  if (!normalized) {
+    return { selectedPathwayId: null, customProjectTitle: null };
+  }
+
+  if (normalized === "other" || normalized === "other project" || normalized === "custom") {
+    return { selectedPathwayId: "pwy_int_custom_project", customProjectTitle: null };
+  }
+
+  const exact = courses.find((c) => normTitle(c.title) === normalized);
+  if (exact) {
+    return { selectedPathwayId: exact.pathwayId, customProjectTitle: null };
+  }
+
+  const partial = courses.filter((c) => {
+    const ct = normTitle(c.title);
+    return ct.includes(normalized) || normalized.includes(ct);
+  });
+  if (partial.length === 1) {
+    return { selectedPathwayId: partial[0].pathwayId, customProjectTitle: null };
+  }
+
+  // Unmatched custom topic entered in Google Form
+  return { selectedPathwayId: "pwy_int_custom_project", customProjectTitle: trimmed.slice(0, 200) };
 }

@@ -151,6 +151,8 @@ export const internshipController = {
         phone: typeof body.phone === "string" ? body.phone : undefined,
         email: typeof body.email === "string" ? body.email : undefined,
         emailAddress: typeof body.emailAddress === "string" ? body.emailAddress : undefined,
+        subject: typeof body.subject === "string" ? body.subject : undefined,
+        preferredProject: typeof body.preferredProject === "string" ? body.preferredProject : undefined,
       });
 
       res.status(200).json(result);
