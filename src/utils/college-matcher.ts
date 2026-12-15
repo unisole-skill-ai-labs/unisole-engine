@@ -23,6 +23,9 @@ const EXTRA_ALIASES_BY_SLUG: Record<string, string[]> = {
   "rnt-gc-sarkaghat": [
     "rabindra nath tagore",
     "rnt",
+    "rntgc",
+    "rntgc sarkaghat",
+    "rnt gdc sarkaghat",
     "rn tagore",
     "rnt sarkaghat",
     "tagore college sarkaghat",

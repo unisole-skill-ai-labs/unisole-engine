@@ -57,6 +57,10 @@ assert.strictEqual(matchCollegeText("Rabindra Nath Tagore", sampleDbColleges).co
 assert.strictEqual(matchCollegeText("Ravindra Nath Tagore College", sampleDbColleges).collegeId, "col_rnt");
 assert.strictEqual(matchCollegeText("Rabindranath Tagore", sampleDbColleges).collegeId, "col_rnt");
 assert.strictEqual(matchCollegeText("RNT", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("RNTGC Sarkaghat", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("RNT.GC.SARKAGHAT", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("RNT GOVT. COLLEGE SARKAGHAT MANDI", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("Government College kullu ", sampleDbColleges).collegeId, "col_kullu");
 assert.strictEqual(matchCollegeText("MLSM", sampleDbColleges).collegeId, "col_mlsm");
 assert.strictEqual(matchCollegeText("Lal Bahadur Shastri", sampleDbColleges).collegeId, "col_lbs");
 
