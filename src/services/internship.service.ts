@@ -1,5 +1,24 @@
 import { pool } from "../db";
+import { normalizePhone, toTitleCase } from "../helpers/formatters";
+import { matchCollegeText } from "../utils/college-matcher";
 import { matchProgramText } from "../utils/program-matcher";
+
+export interface GoogleSheetSyncInput {
+  fullName?: string | null;
+  name?: string | null;
+  collegeName?: string | null;
+  college?: string | null;
+  yearOfStudy?: string | number | null;
+  currentYearOfStudy?: string | number | null;
+  academicBranch?: string | null;
+  branch?: string | null;
+  whatsappNumber?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  emailAddress?: string | null;
+  subject?: string | null;
+  preferredProject?: string | null;
+}
 
 export interface RegisterInternshipInput {
   studentName?: string | null;
@@ -45,92 +64,119 @@ export const YEAR_OF_STUDY_OPTIONS = [
   { value: 0, label: "Other" },
 ] as const;
 
-export const internshipService = {
-  async getOptions() {
-    const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
-      pool.query(
-        `SELECT id, name, short_name AS "shortName"
-         FROM public.colleges
-         WHERE is_active = true
-         ORDER BY name ASC`
-      ),
-      pool.query(
-        `SELECT id, code, name, sort_order AS "sortOrder"
-         FROM public.programs
-         WHERE is_active = true
-         ORDER BY sort_order ASC, name ASC`
-      ),
-      pool.query(
-        `SELECT id, program_id AS "programId", name, sort_order AS "sortOrder"
-         FROM public.program_streams
-         WHERE is_active = true
-         ORDER BY sort_order ASC, name ASC`
-      ),
-      pool.query(
-        `SELECT op.item_id AS "pathwayId",
-                op.slug,
-                op.title,
-                op.description,
-                op.price_paise AS "pricePaise",
-                op.mrp_paise AS "mrpPaise",
-                op.metadata
-         FROM public.offerings_pricing op
-         JOIN public.pathways p ON p.id = op.item_id
-         WHERE op.item_type = 'PATHWAY'
-           AND op.is_active = true
-           AND op.is_public = true
-           AND p.is_active = true
-           AND p.status = 'PUBLISHED'
-           AND (op.metadata->>'isInternship')::boolean IS TRUE
-           AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
-         ORDER BY op.created_at ASC, op.item_id ASC`
-      ),
-    ]);
+const OPTIONS_CACHE_TTL_MS = 60 * 1000;
+type InternshipOptionsResult = Awaited<ReturnType<typeof fetchInternshipOptionsFromDb>>;
+let cachedOptions: { data: InternshipOptionsResult; expiresAt: number } | null = null;
+let optionsInFlight: Promise<InternshipOptionsResult> | null = null;
 
-    const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
-    for (const row of streamsRes.rows) {
-      const list = streamsByProgram.get(row.programId) || [];
-      list.push({ id: row.id, name: row.name, sortOrder: row.sortOrder });
-      streamsByProgram.set(row.programId, list);
-    }
+async function fetchInternshipOptionsFromDb() {
+  const [collegesRes, programsRes, streamsRes, coursesRes] = await Promise.all([
+    pool.query(
+      `SELECT id, name, short_name AS "shortName"
+       FROM public.colleges
+       WHERE is_active = true
+       ORDER BY name ASC`
+    ),
+    pool.query(
+      `SELECT id, code, name, sort_order AS "sortOrder"
+       FROM public.programs
+       WHERE is_active = true
+       ORDER BY sort_order ASC, name ASC`
+    ),
+    pool.query(
+      `SELECT id, program_id AS "programId", name, sort_order AS "sortOrder"
+       FROM public.program_streams
+       WHERE is_active = true
+       ORDER BY sort_order ASC, name ASC`
+    ),
+    pool.query(
+      `SELECT op.item_id AS "pathwayId",
+              op.slug,
+              op.title,
+              op.description,
+              op.price_paise AS "pricePaise",
+              op.mrp_paise AS "mrpPaise",
+              op.metadata
+       FROM public.offerings_pricing op
+       JOIN public.pathways p ON p.id = op.item_id
+       WHERE op.item_type = 'PATHWAY'
+         AND op.is_active = true
+         AND op.is_public = true
+         AND p.is_active = true
+         AND p.status = 'PUBLISHED'
+         AND (op.metadata->>'isInternship')::boolean IS TRUE
+         AND COALESCE((op.metadata->>'isCustomPlaceholder')::boolean, false) = false
+       ORDER BY op.created_at ASC, op.item_id ASC`
+    ),
+  ]);
 
-    const programs = programsRes.rows.map((p) => ({
-      id: p.id,
-      code: p.code,
-      name: p.name,
-      sortOrder: p.sortOrder,
-      streams: streamsByProgram.get(p.id) || [],
-    }));
+  const streamsByProgram = new Map<string, Array<{ id: string; name: string; sortOrder: number }>>();
+  for (const row of streamsRes.rows) {
+    const list = streamsByProgram.get(row.programId) || [];
+    list.push({ id: row.id, name: row.name, sortOrder: row.sortOrder });
+    streamsByProgram.set(row.programId, list);
+  }
 
-    const internshipCourses = coursesRes.rows.map((c) => {
-      const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
-      return {
-        pathwayId: c.pathwayId,
-        slug: c.slug,
-        title: c.title,
-        description: c.description || "",
-        pricePaise: Number(c.pricePaise) || 98800,
-        mrpPaise: Number(c.mrpPaise) || 299900,
-        basePaise: Number(meta.basePaise) || 83729,
-        gstPaise: Number(meta.gstPaise) || 15071,
-        gstRate: Number(meta.gstRate) || 18,
-        duration: meta.duration || "120 Hours (8–10 Weeks)",
-        streamGroup: meta.streamGroup || "GENERAL",
-        streamLabel: meta.streamLabel || "",
-        subject: meta.subject || null,
-        eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
-        eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
-        excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
-        highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
-      };
-    });
+  const programs = programsRes.rows.map((p) => ({
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    sortOrder: p.sortOrder,
+    streams: streamsByProgram.get(p.id) || [],
+  }));
 
+  const internshipCourses = coursesRes.rows.map((c) => {
+    const meta = (c.metadata && typeof c.metadata === "object" ? c.metadata : {}) as Record<string, any>;
     return {
-      colleges: collegesRes.rows,
-      programs,
-      yearOptions: YEAR_OF_STUDY_OPTIONS,
-      internshipCourses,
+      pathwayId: c.pathwayId,
+      slug: c.slug,
+      title: c.title,
+      description: c.description || "",
+      pricePaise: Number(c.pricePaise) || 98800,
+      mrpPaise: Number(c.mrpPaise) || 299900,
+      basePaise: Number(meta.basePaise) || 83729,
+      gstPaise: Number(meta.gstPaise) || 15071,
+      gstRate: Number(meta.gstRate) || 18,
+      duration: meta.duration || "120 Hours (8–10 Weeks)",
+      streamGroup: meta.streamGroup || "GENERAL",
+      streamLabel: meta.streamLabel || "",
+      subject: meta.subject || null,
+      eligibleProgramIds: Array.isArray(meta.eligibleProgramIds) ? meta.eligibleProgramIds : [],
+      eligibleStreamIds: Array.isArray(meta.eligibleStreamIds) ? meta.eligibleStreamIds : [],
+      excludeStreamIds: Array.isArray(meta.excludeStreamIds) ? meta.excludeStreamIds : [],
+      highlights: Array.isArray(meta.highlights) ? meta.highlights : [],
     };
+  });
+
+  return {
+    colleges: collegesRes.rows,
+    programs,
+    yearOptions: YEAR_OF_STUDY_OPTIONS,
+    internshipCourses,
+  };
+}
+
+export const internshipService = {
+  invalidateOptionsCache() {
+    cachedOptions = null;
+  },
+
+  async getOptions() {
+    const now = Date.now();
+    if (cachedOptions && now < cachedOptions.expiresAt) {
+      return cachedOptions.data;
+    }
+    if (!optionsInFlight) {
+      optionsInFlight = fetchInternshipOptionsFromDb()
+        .then((data) => {
+          cachedOptions = { data, expiresAt: Date.now() + OPTIONS_CACHE_TTL_MS };
+          return data;
+        })
+        .finally(() => {
+          optionsInFlight = null;
+        });
+    }
+    return optionsInFlight;
   },
 
   async getMyRegistration(userId: string) {
@@ -156,7 +202,8 @@ export const internshipService = {
       ),
       pool.query(
         `SELECT id, name, phone, college_id AS "collegeId", college_name AS "collegeName",
-                branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy"
+                branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy",
+                metadata
          FROM public.users
          WHERE id = $1
          LIMIT 1`,
@@ -219,6 +266,14 @@ export const internshipService = {
       }
     }
 
+    const gfPrefill =
+      user.metadata && typeof user.metadata === "object" && user.metadata.googleFormPrefill
+        ? (user.metadata.googleFormPrefill as {
+            selectedPathwayId?: string | null;
+            customProjectTitle?: string | null;
+          })
+        : null;
+
     return {
       registration: regRes.rows[0] || null,
       enrollment: enrollmentRes.rows[0] || null,
@@ -231,6 +286,8 @@ export const internshipService = {
         streamId: suggestedStreamId,
         yearOfStudy: suggestedYear,
         legacyBranch: user.branch || "",
+        selectedPathwayId: gfPrefill?.selectedPathwayId || null,
+        customProjectTitle: gfPrefill?.customProjectTitle || null,
       },
     };
   },
@@ -629,6 +686,7 @@ export const internshipService = {
       );
 
       await client.query("COMMIT");
+      this.invalidateOptionsCache();
       return { pathwayId, slug, title, linkedCourseId };
     } catch (err) {
       await client.query("ROLLBACK");
@@ -714,6 +772,7 @@ export const internshipService = {
       }
 
       await client.query("COMMIT");
+      this.invalidateOptionsCache();
       return { pathwayId, title: nextTitle, pricePaise: nextPricePaise, isActive: nextActive };
     } catch (err) {
       await client.query("ROLLBACK");
@@ -722,4 +781,308 @@ export const internshipService = {
       client.release();
     }
   },
+
+  async syncFromGoogleSheet(input: GoogleSheetSyncInput) {
+    const rawPhone = input.whatsappNumber ?? input.phone ?? "";
+    const normalizedPhone = normalizePhone(String(rawPhone));
+    if (!normalizedPhone) {
+      return {
+        status: "skipped" as const,
+        reason: "invalid_or_missing_phone",
+      };
+    }
+    const tenDigitPhone = normalizedPhone.slice(-10);
+
+    const rawName = (input.fullName ?? input.name ?? "").trim();
+    const cleanName =
+      rawName.length >= 2 && !/^(test|na|n\/a|none|null)$/i.test(rawName)
+        ? toTitleCase(rawName).slice(0, 150)
+        : null;
+
+    const rawEmail = (input.email ?? input.emailAddress ?? "").trim().toLowerCase();
+    const cleanEmail =
+      rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+        ? rawEmail.slice(0, 255)
+        : null;
+
+    const parsedYear = parseGoogleFormYearOfStudy(input.yearOfStudy ?? input.currentYearOfStudy);
+    const rawBranch = (input.academicBranch ?? input.branch ?? "").trim();
+    const mappedBranch = mapGoogleFormAcademicBranch(rawBranch);
+    const resolvedStreamId =
+      mappedBranch.streamId ||
+      (mappedBranch.programId === "prg_bsc" ? mapGoogleFormSubjectToStreamId(input.subject) : null);
+
+    const rawProject = (input.preferredProject ?? "").trim();
+    const options = await this.getOptions();
+    const resolvedProject = matchInternshipPathwayTitle(rawProject, options.internshipCourses);
+    const metadataPatch = resolvedProject.selectedPathwayId
+      ? JSON.stringify({
+          googleFormPrefill: {
+            selectedPathwayId: resolvedProject.selectedPathwayId,
+            customProjectTitle: resolvedProject.customProjectTitle,
+          },
+        })
+      : null;
+
+    const rawCollege = (input.collegeName ?? input.college ?? "").trim();
+    const collegesRes = await pool.query<{
+      id: string;
+      name: string;
+      shortName: string | null;
+      slug: string;
+    }>(
+      `SELECT id, name, short_name AS "shortName", slug
+       FROM public.colleges
+       WHERE is_active = true`
+    );
+    const collegeMatch = matchCollegeText(rawCollege, collegesRes.rows);
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const existingRes = await client.query<{
+        id: string;
+        phone: string;
+        name: string | null;
+        email: string | null;
+        collegeId: string | null;
+        collegeName: string | null;
+        programId: string | null;
+        streamId: string | null;
+        yearOfStudy: number | null;
+        branch: string | null;
+      }>(
+        `SELECT id, phone, name, email,
+                college_id AS "collegeId", college_name AS "collegeName",
+                program_id AS "programId", stream_id AS "streamId",
+                year_of_study AS "yearOfStudy", branch
+         FROM public.users
+         WHERE phone = $1 OR phone = $2
+         ORDER BY CASE WHEN phone = $1 THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [normalizedPhone, tenDigitPhone]
+      );
+
+      const existingUser = existingRes.rows[0];
+      if (!existingUser) {
+        const insertRes = await client.query<{ id: string }>(
+          `INSERT INTO public.users
+             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, program_source, signup_source, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'google_form', 'SURVEY', COALESCE($10::jsonb, '{}'::jsonb))
+           RETURNING id`,
+          [
+            normalizedPhone,
+            cleanName,
+            cleanEmail,
+            collegeMatch.collegeId,
+            collegeMatch.collegeName,
+            mappedBranch.programId,
+            resolvedStreamId,
+            parsedYear,
+            rawBranch ? rawBranch.slice(0, 100) : null,
+            metadataPatch,
+          ]
+        );
+        await client.query("COMMIT");
+        return {
+          status: "created" as const,
+          userId: insertRes.rows[0].id,
+          phone: normalizedPhone,
+          collegeMatched: collegeMatch.matched,
+          collegeId: collegeMatch.collegeId,
+          programId: mappedBranch.programId,
+          streamId: resolvedStreamId,
+          selectedPathwayId: resolvedProject.selectedPathwayId,
+        };
+      }
+
+      const regCheck = await client.query<{ id: string }>(
+        `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
+        [existingUser.id]
+      );
+
+      const isPlaceholderName =
+        !existingUser.name ||
+        /^Learner \d{4}$/i.test(existingUser.name.trim()) ||
+        /^Student$/i.test(existingUser.name.trim());
+
+      if (regCheck.rows[0]) {
+        // Student already submitted /internship — preserve their verified academic details
+        await client.query(
+          `UPDATE public.users
+           SET
+             name = CASE WHEN $2::boolean AND $3::varchar IS NOT NULL THEN $3 ELSE name END,
+             email = COALESCE(NULLIF(TRIM(email), ''), $4),
+             updated_at = NOW()
+           WHERE id = $1`,
+          [existingUser.id, isPlaceholderName, cleanName, cleanEmail]
+        );
+        await client.query("COMMIT");
+        return {
+          status: "preserved_existing_registration" as const,
+          userId: existingUser.id,
+          phone: existingUser.phone,
+          collegeMatched: collegeMatch.matched,
+          collegeId: existingUser.collegeId,
+          programId: existingUser.programId,
+          streamId: existingUser.streamId,
+        };
+      }
+
+      await client.query(
+        `UPDATE public.users
+         SET
+           phone = $2,
+           name = CASE WHEN $3::boolean AND $4::varchar IS NOT NULL THEN $4 ELSE name END,
+           email = COALESCE(NULLIF(TRIM(email), ''), $5),
+           college_id = COALESCE(college_id, $6),
+           college_name = COALESCE(NULLIF(TRIM(college_name), ''), $7),
+           program_id = COALESCE(program_id, $8),
+           stream_id = COALESCE(stream_id, $9),
+           year_of_study = COALESCE(year_of_study, $10),
+           branch = COALESCE(NULLIF(TRIM(branch), ''), $11),
+           program_source = COALESCE(program_source, CASE WHEN $8::varchar IS NOT NULL THEN 'google_form' ELSE NULL END),
+           metadata = CASE
+             WHEN $12::jsonb IS NOT NULL THEN COALESCE(metadata, '{}'::jsonb) || $12::jsonb
+             ELSE metadata
+           END,
+           updated_at = NOW()
+         WHERE id = $1`,
+        [
+          existingUser.id,
+          normalizedPhone,
+          isPlaceholderName,
+          cleanName,
+          cleanEmail,
+          collegeMatch.collegeId,
+          collegeMatch.collegeName,
+          mappedBranch.programId,
+          resolvedStreamId,
+          parsedYear,
+          rawBranch ? rawBranch.slice(0, 100) : null,
+          metadataPatch,
+        ]
+      );
+
+      await client.query("COMMIT");
+      return {
+        status: "updated" as const,
+        userId: existingUser.id,
+        phone: normalizedPhone,
+        collegeMatched: collegeMatch.matched,
+        collegeId: existingUser.collegeId || collegeMatch.collegeId,
+        programId: existingUser.programId || mappedBranch.programId,
+        streamId: existingUser.streamId || resolvedStreamId,
+        selectedPathwayId: resolvedProject.selectedPathwayId,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  },
 };
+
+export function parseGoogleFormYearOfStudy(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 6 ? raw : null;
+  }
+  const text = String(raw).trim().toLowerCase();
+  if (!text) return null;
+  if (/^1(st)?(\s+year)?$/i.test(text)) return 1;
+  if (/^2(nd)?(\s+year)?$/i.test(text)) return 2;
+  if (/^3(rd)?(\s+year)?$/i.test(text)) return 3;
+  if (/^4(th)?(\s+year)?$/i.test(text)) return 4;
+  if (/^5(th)?(\s+year)?$/i.test(text)) return 5;
+  if (/^6(th)?(\s+year)?$/i.test(text)) return 6;
+  if (/other|pass(ed)?\s*out/i.test(text)) return 0;
+  const numMatch = text.match(/\b([1-6])\b/);
+  return numMatch ? Number(numMatch[1]) : null;
+}
+
+export function mapGoogleFormAcademicBranch(raw: string | null | undefined): {
+  programId: string | null;
+  streamId: string | null;
+} {
+  const text = (raw || "").trim().toLowerCase();
+  if (!text) return { programId: null, streamId: null };
+
+  if (text.startsWith("ba ") || text.startsWith("ba–") || text.startsWith("ba-") || text === "ba") {
+    return { programId: "prg_ba", streamId: null };
+  }
+  if (text.includes("b.com") || text.includes("bcom") || text.includes("bba")) {
+    return { programId: "prg_bcom", streamId: null };
+  }
+  if (text.includes("bca") || text.includes("computer applications")) {
+    return { programId: "prg_bca", streamId: null };
+  }
+  if (text.includes("biotech")) {
+    return { programId: "prg_bsc", streamId: "str_bsc_biotech" };
+  }
+  if (text.includes("b.sc. medical") || text.includes("bsc medical") || text.includes("botany / zoology")) {
+    return { programId: "prg_bsc", streamId: "str_bsc_med" };
+  }
+  if (text.includes("b.sc.") || text.includes("bsc") || text.includes("physics / mathematics / chemistry")) {
+    return { programId: "prg_bsc", streamId: null };
+  }
+
+  const fallback = matchProgramText(raw || "");
+  if (fallback.confidence === "high" && fallback.programId) {
+    return { programId: fallback.programId, streamId: fallback.streamId };
+  }
+  return { programId: null, streamId: null };
+}
+
+export function mapGoogleFormSubjectToStreamId(raw: string | null | undefined): string | null {
+  const text = (raw || "").trim().toLowerCase();
+  if (!text) return null;
+  if (text.includes("phys")) return "str_bsc_phy";
+  if (text.includes("math")) return "str_bsc_math";
+  if (text.includes("chem")) return "str_bsc_chem";
+  if (text.includes("botan") || text.includes("zoolog") || text.includes("medical")) return "str_bsc_med";
+  if (text.includes("biotech")) return "str_bsc_biotech";
+  return null;
+}
+
+function normTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function matchInternshipPathwayTitle(
+  rawProject: string | null | undefined,
+  courses: Array<{ pathwayId: string; title: string }>
+): { selectedPathwayId: string | null; customProjectTitle: string | null } {
+  const trimmed = (rawProject || "").trim();
+  const normalized = normTitle(trimmed);
+  if (!normalized) {
+    return { selectedPathwayId: null, customProjectTitle: null };
+  }
+
+  if (normalized === "other" || normalized === "other project" || normalized === "custom") {
+    return { selectedPathwayId: "pwy_int_custom_project", customProjectTitle: null };
+  }
+
+  const exact = courses.find((c) => normTitle(c.title) === normalized);
+  if (exact) {
+    return { selectedPathwayId: exact.pathwayId, customProjectTitle: null };
+  }
+
+  const partial = courses.filter((c) => {
+    const ct = normTitle(c.title);
+    return ct.includes(normalized) || normalized.includes(ct);
+  });
+  if (partial.length === 1) {
+    return { selectedPathwayId: partial[0].pathwayId, customProjectTitle: null };
+  }
+
+  // Unmatched custom topic entered in Google Form
+  return { selectedPathwayId: "pwy_int_custom_project", customProjectTitle: trimmed.slice(0, 200) };
+}
