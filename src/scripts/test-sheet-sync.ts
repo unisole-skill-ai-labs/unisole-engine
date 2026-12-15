@@ -24,6 +24,24 @@ const sampleDbColleges: DbCollegeRow[] = [
     shortName: "GDC Sanjauli",
     slug: "gdc-sanjauli",
   },
+  {
+    id: "col_rnt",
+    name: "Rabindra Nath Tagore Government College, Sarkaghat",
+    shortName: "RNT GC Sarkaghat",
+    slug: "rnt-gc-sarkaghat",
+  },
+  {
+    id: "col_mlsm",
+    name: "Maharaja Lakshman Sen Memorial (MLSM) College, Sundernagar",
+    shortName: "MLSM College Sundernagar",
+    slug: "mlsm-college-sundernagar",
+  },
+  {
+    id: "col_lbs",
+    name: "Lal Bahadur Shastri Government Degree College, Saraswati Nagar (Sawra), Jubbal",
+    shortName: "LBS GDC Saraswati Nagar",
+    slug: "lbs-gdc-saraswati-nagar-jubbal",
+  },
 ];
 
 // 1. College matching tests (exact, alias, messy real sheet values, ambiguous, junk, unknown)
@@ -33,6 +51,12 @@ assert.strictEqual(matchCollegeText("RKMV lakkar bazar", sampleDbColleges).colle
 assert.strictEqual(matchCollegeText("Gc kullu", sampleDbColleges).collegeId, "col_kullu");
 assert.strictEqual(matchCollegeText("G.C. Kullu", sampleDbColleges).collegeId, "col_kullu");
 assert.strictEqual(matchCollegeText("GDC Sanjauli", sampleDbColleges).collegeId, "col_sanjauli");
+assert.strictEqual(matchCollegeText("Rabindra Nath Tagore", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("Ravindra Nath Tagore College", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("Rabindranath Tagore", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("RNT", sampleDbColleges).collegeId, "col_rnt");
+assert.strictEqual(matchCollegeText("MLSM", sampleDbColleges).collegeId, "col_mlsm");
+assert.strictEqual(matchCollegeText("Lal Bahadur Shastri", sampleDbColleges).collegeId, "col_lbs");
 
 // Ambiguous / generic -> should not force a wrong collegeId
 assert.strictEqual(matchCollegeText("Shimla", sampleDbColleges).collegeId, null);

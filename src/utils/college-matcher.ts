@@ -20,6 +20,13 @@ const EXTRA_ALIASES_BY_SLUG: Record<string, string[]> = {
   "gdc-sanjauli": ["gc sanjauli", "sanjauli college", "govt college sanjauli"],
   "gdc-mandi": ["vgc mandi", "vallabh college mandi", "gc mandi"],
   "vgc-mandi": ["vgc mandi", "vallabh college mandi", "gc mandi"],
+  "rnt-gc-sarkaghat": [
+    "rabindra nath tagore",
+    "rnt",
+    "rn tagore",
+    "rnt sarkaghat",
+    "tagore college sarkaghat",
+  ],
 };
 
 const JUNK_COLLEGE_PATTERNS = new Set([
@@ -104,6 +111,10 @@ export function normalizeCollegeText(value: string | null | undefined): string {
     .replace(/\bg\s*c\b/g, "gdc")
     .replace(/\bgovt\b/g, "government")
     .replace(/\buniv\b/g, "university")
+    .replace(/\bravindra\b/g, "rabindra")
+    .replace(/\brabindranath\b/g, "rabindra nath")
+    .replace(/\bdharmshala\b/g, "dharamshala")
+    .replace(/\bjawalaji\b/g, "jawalamukhi")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -192,6 +203,30 @@ export function matchCollegeText(
       collegeName: dbRow?.name || hit.name,
       matchedSlug: hit.slug,
     };
+  }
+
+  // Tier 2b: Reverse unique token-set match across all 66 colleges
+  // e.g. "Rabindra Nath Tagore", "Ravindra Nath Tagore", "Lal Bahadur Shastri", "Vallabh", "MLSM"
+  const distinctiveTokens = normalized
+    .split(" ")
+    .filter((t) => t.length >= 3 && !GENERIC_TOKENS.has(t) && !CITY_ONLY_TOKENS.has(t));
+
+  if (distinctiveTokens.length > 0) {
+    const reverseHits = candidates.filter(({ terms }) => {
+      const combined = ` ${Array.from(terms).join(" ")} `;
+      return distinctiveTokens.every((tok) => combined.includes(` ${tok} `));
+    });
+
+    if (reverseHits.length === 1) {
+      const hit = reverseHits[0].def;
+      const dbRow = dbBySlug.get(hit.slug) || dbByNormName.get(normalizeCollegeText(hit.name));
+      return {
+        matched: true,
+        collegeId: dbRow?.id || null,
+        collegeName: dbRow?.name || hit.name,
+        matchedSlug: hit.slug,
+      };
+    }
   }
 
   // Tier 3: Unmatched or ambiguous -> preserve cleaned text for manual verification
