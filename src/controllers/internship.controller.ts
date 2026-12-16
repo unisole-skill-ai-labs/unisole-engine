@@ -52,6 +52,7 @@ export const internshipController = {
         streamId: typeof body.streamId === "string" ? body.streamId : null,
         streamName: typeof body.streamName === "string" ? body.streamName : null,
         yearOfStudy: body.yearOfStudy,
+        universityRollNumber: typeof body.universityRollNumber === "string" ? body.universityRollNumber : null,
         selectedPathwayId: typeof body.selectedPathwayId === "string" ? body.selectedPathwayId : null,
         customProjectTitle: typeof body.customProjectTitle === "string" ? body.customProjectTitle : null,
       });
@@ -153,6 +154,8 @@ export const internshipController = {
         emailAddress: typeof body.emailAddress === "string" ? body.emailAddress : undefined,
         subject: typeof body.subject === "string" ? body.subject : undefined,
         preferredProject: typeof body.preferredProject === "string" ? body.preferredProject : undefined,
+        universityRollNumber:
+          typeof body.universityRollNumber === "string" ? body.universityRollNumber : undefined,
       });
 
       res.status(200).json(result);

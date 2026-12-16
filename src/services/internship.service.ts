@@ -18,6 +18,7 @@ export interface GoogleSheetSyncInput {
   emailAddress?: string | null;
   subject?: string | null;
   preferredProject?: string | null;
+  universityRollNumber?: string | null;
 }
 
 export interface RegisterInternshipInput {
@@ -29,6 +30,7 @@ export interface RegisterInternshipInput {
   streamId?: string | null;
   streamName?: string | null;
   yearOfStudy: number;
+  universityRollNumber?: string | null;
   selectedPathwayId?: string | null;
   customProjectTitle?: string | null;
 }
@@ -191,6 +193,7 @@ export const internshipService = {
                 stream_id AS "streamId",
                 stream_name AS "streamName",
                 year_of_study AS "yearOfStudy",
+                university_roll_number AS "universityRollNumber",
                 selected_pathway_id AS "selectedPathwayId",
                 selected_pathway_title AS "selectedPathwayTitle",
                 created_at AS "createdAt",
@@ -203,6 +206,7 @@ export const internshipService = {
       pool.query(
         `SELECT id, name, phone, college_id AS "collegeId", college_name AS "collegeName",
                 branch, program_id AS "programId", stream_id AS "streamId", year_of_study AS "yearOfStudy",
+                university_roll_number AS "universityRollNumber",
                 metadata
          FROM public.users
          WHERE id = $1
@@ -286,6 +290,7 @@ export const internshipService = {
         streamId: suggestedStreamId,
         yearOfStudy: suggestedYear,
         legacyBranch: user.branch || "",
+        universityRollNumber: user.universityRollNumber || "",
         selectedPathwayId: gfPrefill?.selectedPathwayId || null,
         customProjectTitle: gfPrefill?.customProjectTitle || null,
       },
@@ -372,6 +377,11 @@ export const internshipService = {
       throw new ValidationError("Name must be 150 characters or fewer");
     }
 
+    const cleanRollNumber = input.universityRollNumber ? input.universityRollNumber.trim() : null;
+    if (cleanRollNumber && cleanRollNumber.length > 64) {
+      throw new ValidationError("University roll number must be 64 characters or fewer");
+    }
+
     let resolvedPathwayId: string | null = input.selectedPathwayId ? input.selectedPathwayId.trim() : null;
     let resolvedPathwayTitle: string | null = null;
     const customProjectTitle = input.customProjectTitle ? input.customProjectTitle.trim() : "";
@@ -408,8 +418,8 @@ export const internshipService = {
 
       const upsertRes = await client.query(
         `INSERT INTO public.internship_registrations
-           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, selected_pathway_id, selected_pathway_title, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+           (user_id, college_id, college_name, program_id, program_name, stream_id, stream_name, year_of_study, university_roll_number, selected_pathway_id, selected_pathway_title, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
            college_id = EXCLUDED.college_id,
            college_name = EXCLUDED.college_name,
@@ -418,6 +428,7 @@ export const internshipService = {
            stream_id = EXCLUDED.stream_id,
            stream_name = EXCLUDED.stream_name,
            year_of_study = EXCLUDED.year_of_study,
+           university_roll_number = COALESCE(NULLIF(TRIM(EXCLUDED.university_roll_number), ''), public.internship_registrations.university_roll_number),
            selected_pathway_id = COALESCE(EXCLUDED.selected_pathway_id, public.internship_registrations.selected_pathway_id),
            selected_pathway_title = COALESCE(EXCLUDED.selected_pathway_title, public.internship_registrations.selected_pathway_title),
            updated_at = NOW()
@@ -431,6 +442,7 @@ export const internshipService = {
            stream_id AS "streamId",
            stream_name AS "streamName",
            year_of_study AS "yearOfStudy",
+           university_roll_number AS "universityRollNumber",
            selected_pathway_id AS "selectedPathwayId",
            selected_pathway_title AS "selectedPathwayTitle",
            created_at AS "createdAt",
@@ -444,6 +456,7 @@ export const internshipService = {
           resolvedStreamId,
           resolvedStreamName,
           yearOfStudy,
+          cleanRollNumber || null,
           resolvedPathwayId,
           resolvedPathwayTitle,
         ]
@@ -458,6 +471,7 @@ export const internshipService = {
            program_id = $5,
            stream_id = $6,
            year_of_study = $7,
+           university_roll_number = COALESCE(NULLIF(TRIM($8::varchar), ''), university_roll_number),
            program_source = CASE WHEN $5::varchar IS NOT NULL THEN 'self_reported' ELSE program_source END,
            updated_at = NOW()
          WHERE id = $1`,
@@ -469,6 +483,7 @@ export const internshipService = {
           resolvedProgramId,
           resolvedStreamId,
           yearOfStudy,
+          cleanRollNumber || null,
         ]
       );
 
@@ -805,6 +820,9 @@ export const internshipService = {
         ? rawEmail.slice(0, 255)
         : null;
 
+    const rawRollNumber = (input.universityRollNumber ?? "").trim();
+    const cleanRollNumber = rawRollNumber ? rawRollNumber.slice(0, 64) : null;
+
     const parsedYear = parseGoogleFormYearOfStudy(input.yearOfStudy ?? input.currentYearOfStudy);
     const rawBranch = (input.academicBranch ?? input.branch ?? "").trim();
     const mappedBranch = mapGoogleFormAcademicBranch(rawBranch);
@@ -868,8 +886,8 @@ export const internshipService = {
       if (!existingUser) {
         const insertRes = await client.query<{ id: string }>(
           `INSERT INTO public.users
-             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, program_source, signup_source, metadata)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'google_form', 'SURVEY', COALESCE($10::jsonb, '{}'::jsonb))
+             (phone, name, email, college_id, college_name, program_id, stream_id, year_of_study, branch, university_roll_number, program_source, signup_source, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'google_form', 'SURVEY', COALESCE($11::jsonb, '{}'::jsonb))
            RETURNING id`,
           [
             normalizedPhone,
@@ -881,6 +899,7 @@ export const internshipService = {
             resolvedStreamId,
             parsedYear,
             rawBranch ? rawBranch.slice(0, 100) : null,
+            cleanRollNumber,
             metadataPatch,
           ]
         );
@@ -942,9 +961,10 @@ export const internshipService = {
            stream_id = COALESCE(stream_id, $9),
            year_of_study = COALESCE(year_of_study, $10),
            branch = COALESCE(NULLIF(TRIM(branch), ''), $11),
+           university_roll_number = COALESCE(NULLIF(TRIM(university_roll_number), ''), $12),
            program_source = COALESCE(program_source, CASE WHEN $8::varchar IS NOT NULL THEN 'google_form' ELSE NULL END),
            metadata = CASE
-             WHEN $12::jsonb IS NOT NULL THEN COALESCE(metadata, '{}'::jsonb) || $12::jsonb
+             WHEN $13::jsonb IS NOT NULL THEN COALESCE(metadata, '{}'::jsonb) || $13::jsonb
              ELSE metadata
            END,
            updated_at = NOW()
@@ -961,6 +981,7 @@ export const internshipService = {
           resolvedStreamId,
           parsedYear,
           rawBranch ? rawBranch.slice(0, 100) : null,
+          cleanRollNumber,
           metadataPatch,
         ]
       );

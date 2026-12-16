@@ -460,6 +460,7 @@ export const users = pgTable(
     streamId: varchar("stream_id", { length: 50 }),
     yearOfStudy: smallint("year_of_study"),
     programSource: varchar("program_source", { length: 30 }),
+    universityRollNumber: varchar("university_roll_number", { length: 64 }),
     departmentId: varchar("department_id", { length: 50 }),
     designation: varchar({ length: 150 }),
     role: userRole().default("STUDENT").notNull(),
@@ -2759,6 +2760,7 @@ export const internshipRegistrations = pgTable(
     streamId: varchar("stream_id", { length: 50 }),
     streamName: varchar("stream_name", { length: 150 }),
     yearOfStudy: smallint("year_of_study").notNull(),
+    universityRollNumber: varchar("university_roll_number", { length: 64 }),
     selectedPathwayId: varchar("selected_pathway_id", { length: 50 }),
     selectedPathwayTitle: varchar("selected_pathway_title", { length: 250 }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
