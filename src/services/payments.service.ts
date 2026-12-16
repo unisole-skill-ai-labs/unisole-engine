@@ -10,6 +10,7 @@ import { leads } from "../db/schema";
 import { Payment } from "../db/schema";
 import { NotFoundError, ValidationError, ConflictError } from "../errors";
 import { normalizePhone } from "../helpers/formatters";
+import { internshipService } from "./internship.service";
 
 export const paymentsService = {
   async list(user?: { id: string; role: string }): Promise<Payment[]> {
@@ -256,6 +257,18 @@ export const paymentsService = {
       } catch (leadErr) {
         console.error("[PaymentsService] CRM Lead update notice:", leadErr);
       }
+
+      // 7. Notify Google Sheet (non-blocking) if this is an internship payment
+      void internshipService.notifyGoogleSheetPaymentPaid({
+        userId: user.id,
+        phone: user.phone,
+        studentName: user.name,
+        universityRollNumber: (user as any).universityRollNumber || null,
+        orderNumber: order?.orderNumber || providerOrderId,
+        paymentId: providerPaymentId,
+        totalPaise: order?.totalPaise || payment.amountPaise || 0,
+        itemIds: itemsToFulfill.map((it: any) => it.itemId || it.pathwayId).filter(Boolean),
+      });
     }
 
     return {

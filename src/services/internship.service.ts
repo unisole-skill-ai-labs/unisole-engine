@@ -913,13 +913,34 @@ export const internshipService = {
           programId: mappedBranch.programId,
           streamId: resolvedStreamId,
           selectedPathwayId: resolvedProject.selectedPathwayId,
+          paymentStatus: "UNPAID" as const,
+          orderNumber: null,
+          pathwayTitle: null,
         };
       }
 
-      const regCheck = await client.query<{ id: string }>(
-        `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
-        [existingUser.id]
-      );
+      const [regCheck, paidCheck] = await Promise.all([
+        client.query<{ id: string }>(
+          `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
+          [existingUser.id]
+        ),
+        client.query<{ orderNumber: string | null; pathwayTitle: string | null }>(
+          `SELECT o.order_number AS "orderNumber",
+                  COALESCE(ir.selected_pathway_title, op.title) AS "pathwayTitle"
+           FROM public.enrollments e
+           JOIN public.offerings_pricing op
+             ON op.item_type = 'PATHWAY' AND op.item_id = COALESCE(e.pathway_id, e.item_id)
+             AND (op.metadata->>'isInternship')::boolean IS TRUE
+           LEFT JOIN public.orders o ON o.id = e.order_id
+           LEFT JOIN public.internship_registrations ir ON ir.user_id = e.user_id
+           WHERE e.user_id = $1
+             AND e.status = 'ACTIVE'
+           ORDER BY COALESCE(e.enrolled_at, e.created_at) DESC
+           LIMIT 1`,
+          [existingUser.id]
+        ),
+      ]);
+      const paidInfo = paidCheck.rows[0] || null;
 
       const isPlaceholderName =
         !existingUser.name ||
@@ -946,6 +967,9 @@ export const internshipService = {
           collegeId: existingUser.collegeId,
           programId: existingUser.programId,
           streamId: existingUser.streamId,
+          paymentStatus: (paidInfo ? "PAID" : "UNPAID") as "PAID" | "UNPAID",
+          orderNumber: paidInfo?.orderNumber || null,
+          pathwayTitle: paidInfo?.pathwayTitle || null,
         };
       }
 
@@ -996,12 +1020,96 @@ export const internshipService = {
         programId: existingUser.programId || mappedBranch.programId,
         streamId: existingUser.streamId || resolvedStreamId,
         selectedPathwayId: resolvedProject.selectedPathwayId,
+        paymentStatus: (paidInfo ? "PAID" : "UNPAID") as "PAID" | "UNPAID",
+        orderNumber: paidInfo?.orderNumber || null,
+        pathwayTitle: paidInfo?.pathwayTitle || null,
       };
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
     } finally {
       client.release();
+    }
+  },
+
+  async notifyGoogleSheetPaymentPaid(params: {
+    userId: string;
+    phone?: string | null;
+    studentName?: string | null;
+    universityRollNumber?: string | null;
+    orderNumber?: string | null;
+    paymentId?: string | null;
+    totalPaise?: number | null;
+    itemIds: string[];
+  }): Promise<void> {
+    const webAppUrl = (process.env.GOOGLE_SHEET_PAYMENT_WEBHOOK_URL || "").trim();
+    if (!webAppUrl) return;
+
+    const normalizedPhone = normalizePhone(params.phone);
+    if (!normalizedPhone) return;
+
+    try {
+      const cleanIds = params.itemIds.filter(Boolean);
+      if (cleanIds.length === 0) return;
+
+      const intRes = await pool.query<{ pathwayId: string; title: string }>(
+        `SELECT op.item_id AS "pathwayId", op.title
+         FROM public.offerings_pricing op
+         WHERE op.item_type = 'PATHWAY'
+           AND op.item_id = ANY($1::varchar[])
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LIMIT 1`,
+        [cleanIds]
+      );
+      if (!intRes.rows[0]) return;
+
+      const regRes = await pool.query<{
+        universityRollNumber: string | null;
+        selectedPathwayTitle: string | null;
+      }>(
+        `SELECT university_roll_number AS "universityRollNumber",
+                selected_pathway_title AS "selectedPathwayTitle"
+         FROM public.internship_registrations
+         WHERE user_id = $1
+         LIMIT 1`,
+        [params.userId]
+      );
+
+      const secret = (process.env.GOOGLE_SHEET_WEBHOOK_SECRET || "").trim();
+      const amountRupees =
+        params.totalPaise != null ? Math.round(Number(params.totalPaise) / 100) : null;
+
+      const res = await fetch(webAppUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret,
+          phone: normalizedPhone,
+          tenDigitPhone: normalizedPhone.slice(-10),
+          studentName: params.studentName || "",
+          universityRollNumber:
+            regRes.rows[0]?.universityRollNumber || params.universityRollNumber || "",
+          paymentStatus: "PAID",
+          orderNumber: params.orderNumber || "",
+          paymentId: params.paymentId || "",
+          amountRupees,
+          pathwayTitle:
+            regRes.rows[0]?.selectedPathwayTitle || intRes.rows[0].title || "",
+          paidAt: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!res.ok) {
+        console.warn(
+          `[InternshipSheet] Payment webhook returned HTTP ${res.status} for ***${normalizedPhone.slice(-4)}`
+        );
+      }
+    } catch (err: any) {
+      console.warn(
+        `[InternshipSheet] Failed to notify sheet of payment for ***${normalizedPhone.slice(-4)}:`,
+        err?.message || err
+      );
     }
   },
 };
