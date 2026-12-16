@@ -1,4 +1,4 @@
-import { db } from "../db";
+import { db, pool } from "../db";
 import { users, User, NewUser } from "../db/schema";
 import { eq, sql } from "drizzle-orm";
 import { notTestAccountSql } from "../utils/admin-roles";
@@ -52,6 +52,7 @@ export const usersRepository = {
         u.phone ILIKE ${searchTerm} OR 
         u.email ILIKE ${searchTerm} OR 
         u.username ILIKE ${searchTerm} OR
+        u.university_roll_number ILIKE ${searchTerm} OR
         EXISTS (
           SELECT 1 FROM mentor_mentees mm_s
           JOIN mentors m_s ON m_s.id = mm_s.mentor_id
@@ -340,6 +341,107 @@ export const usersRepository = {
   async getById(id: string): Promise<User | null> {
     const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
     return rows[0] ?? null;
+  },
+
+  async getDetailsById(id: string): Promise<any | null> {
+    const userRes = await pool.query(
+      `SELECT u.id,
+              u.phone,
+              u.username,
+              u.name,
+              u.email,
+              u.role,
+              u.is_active AS "isActive",
+              u.college_id AS "collegeId",
+              COALESCE(c.name, u.college_name) AS "collegeName",
+              u.program_id AS "programId",
+              p.name AS "programName",
+              u.stream_id AS "streamId",
+              ps.name AS "streamName",
+              u.year_of_study AS "yearOfStudy",
+              u.branch,
+              u.university_roll_number AS "universityRollNumber",
+              u.program_source AS "programSource",
+              u.signup_source AS "signupSource",
+              u.signup_session_code AS "signupSessionCode",
+              u.signup_college_name AS "signupCollegeName",
+              u.designation,
+              u.metadata,
+              u.created_at AS "createdAt",
+              u.updated_at AS "updatedAt"
+       FROM public.users u
+       LEFT JOIN public.colleges c ON c.id = u.college_id
+       LEFT JOIN public.programs p ON p.id = u.program_id
+       LEFT JOIN public.program_streams ps ON ps.id = u.stream_id
+       WHERE u.id = $1
+       LIMIT 1`,
+      [id]
+    );
+    const user = userRes.rows[0];
+    if (!user) return null;
+
+    const [regRes, enrollmentsRes, mentorRes] = await Promise.all([
+      pool.query(
+        `SELECT r.id,
+                r.college_id AS "collegeId",
+                r.college_name AS "collegeName",
+                r.program_id AS "programId",
+                COALESCE(p.name, r.program_name) AS "programName",
+                r.stream_id AS "streamId",
+                COALESCE(ps.name, r.stream_name) AS "streamName",
+                r.year_of_study AS "yearOfStudy",
+                r.university_roll_number AS "universityRollNumber",
+                r.selected_pathway_id AS "selectedPathwayId",
+                r.selected_pathway_title AS "selectedPathwayTitle",
+                r.created_at AS "createdAt",
+                r.updated_at AS "updatedAt"
+         FROM public.internship_registrations r
+         LEFT JOIN public.programs p ON p.id = r.program_id
+         LEFT JOIN public.program_streams ps ON ps.id = r.stream_id
+         WHERE r.user_id = $1
+         LIMIT 1`,
+        [id]
+      ),
+      pool.query(
+        `SELECT e.id,
+                e.item_type AS "itemType",
+                e.item_id AS "itemId",
+                e.pathway_id AS "pathwayId",
+                COALESCE(pw.title, crs.title, e.item_id, e.pathway_id) AS "title",
+                e.status,
+                e.source,
+                e.order_id AS "orderId",
+                o.order_number AS "orderNumber",
+                o.total_paise AS "totalPaise",
+                e.enrolled_at AS "enrolledAt",
+                e.created_at AS "createdAt"
+         FROM public.enrollments e
+         LEFT JOIN public.pathways pw ON pw.id = COALESCE(e.pathway_id, e.item_id)
+         LEFT JOIN public.courses crs ON crs.id = e.item_id
+         LEFT JOIN public.orders o ON o.id = e.order_id
+         WHERE e.user_id = $1
+         ORDER BY COALESCE(e.enrolled_at, e.created_at) DESC`,
+        [id]
+      ),
+      pool.query(
+        `SELECT m.id AS "mentorId",
+                u.name AS "mentorName",
+                u.phone AS "mentorPhone"
+         FROM public.mentor_mentees mm
+         JOIN public.mentors m ON m.id = mm.mentor_id
+         JOIN public.users u ON u.id = m.user_id
+         WHERE mm.mentee_id = $1 AND mm.status = 'ACTIVE'
+         LIMIT 1`,
+        [id]
+      ),
+    ]);
+
+    return {
+      user,
+      internshipRegistration: regRes.rows[0] || null,
+      enrollments: enrollmentsRes.rows,
+      assignedMentor: mentorRes.rows[0] || null,
+    };
   },
 
   async getByPhone(phone: string): Promise<User | null> {

@@ -34,6 +34,12 @@ export const usersService = {
     return user;
   },
 
+  async getDetailsById(id: string): Promise<any> {
+    const details = await usersRepository.getDetailsById(id);
+    if (!details) throw new NotFoundError("User not found");
+    return details;
+  },
+
   async create(body: Record<string, unknown>): Promise<User> {
     if (!body.phone) {
       throw new ValidationError("Mobile phone number is required");
