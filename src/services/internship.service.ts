@@ -913,13 +913,34 @@ export const internshipService = {
           programId: mappedBranch.programId,
           streamId: resolvedStreamId,
           selectedPathwayId: resolvedProject.selectedPathwayId,
+          paymentStatus: "UNPAID" as const,
+          orderNumber: null,
+          pathwayTitle: null,
         };
       }
 
-      const regCheck = await client.query<{ id: string }>(
-        `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
-        [existingUser.id]
-      );
+      const [regCheck, paidCheck] = await Promise.all([
+        client.query<{ id: string }>(
+          `SELECT id FROM public.internship_registrations WHERE user_id = $1 LIMIT 1`,
+          [existingUser.id]
+        ),
+        client.query<{ orderNumber: string | null; pathwayTitle: string | null }>(
+          `SELECT o.order_number AS "orderNumber",
+                  COALESCE(ir.selected_pathway_title, op.title) AS "pathwayTitle"
+           FROM public.enrollments e
+           JOIN public.offerings_pricing op
+             ON op.item_type = 'PATHWAY' AND op.item_id = COALESCE(e.pathway_id, e.item_id)
+             AND (op.metadata->>'isInternship')::boolean IS TRUE
+           LEFT JOIN public.orders o ON o.id = e.order_id
+           LEFT JOIN public.internship_registrations ir ON ir.user_id = e.user_id
+           WHERE e.user_id = $1
+             AND e.status = 'ACTIVE'
+           ORDER BY COALESCE(e.enrolled_at, e.created_at) DESC
+           LIMIT 1`,
+          [existingUser.id]
+        ),
+      ]);
+      const paidInfo = paidCheck.rows[0] || null;
 
       const isPlaceholderName =
         !existingUser.name ||
@@ -946,6 +967,9 @@ export const internshipService = {
           collegeId: existingUser.collegeId,
           programId: existingUser.programId,
           streamId: existingUser.streamId,
+          paymentStatus: (paidInfo ? "PAID" : "UNPAID") as "PAID" | "UNPAID",
+          orderNumber: paidInfo?.orderNumber || null,
+          pathwayTitle: paidInfo?.pathwayTitle || null,
         };
       }
 
@@ -996,6 +1020,9 @@ export const internshipService = {
         programId: existingUser.programId || mappedBranch.programId,
         streamId: existingUser.streamId || resolvedStreamId,
         selectedPathwayId: resolvedProject.selectedPathwayId,
+        paymentStatus: (paidInfo ? "PAID" : "UNPAID") as "PAID" | "UNPAID",
+        orderNumber: paidInfo?.orderNumber || null,
+        pathwayTitle: paidInfo?.pathwayTitle || null,
       };
     } catch (err) {
       await client.query("ROLLBACK");
