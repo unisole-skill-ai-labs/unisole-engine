@@ -1004,6 +1004,87 @@ export const internshipService = {
       client.release();
     }
   },
+
+  async notifyGoogleSheetPaymentPaid(params: {
+    userId: string;
+    phone?: string | null;
+    studentName?: string | null;
+    universityRollNumber?: string | null;
+    orderNumber?: string | null;
+    paymentId?: string | null;
+    totalPaise?: number | null;
+    itemIds: string[];
+  }): Promise<void> {
+    const webAppUrl = (process.env.GOOGLE_SHEET_PAYMENT_WEBHOOK_URL || "").trim();
+    if (!webAppUrl) return;
+
+    const normalizedPhone = normalizePhone(params.phone);
+    if (!normalizedPhone) return;
+
+    try {
+      const cleanIds = params.itemIds.filter(Boolean);
+      if (cleanIds.length === 0) return;
+
+      const intRes = await pool.query<{ pathwayId: string; title: string }>(
+        `SELECT op.item_id AS "pathwayId", op.title
+         FROM public.offerings_pricing op
+         WHERE op.item_type = 'PATHWAY'
+           AND op.item_id = ANY($1::varchar[])
+           AND (op.metadata->>'isInternship')::boolean IS TRUE
+         LIMIT 1`,
+        [cleanIds]
+      );
+      if (!intRes.rows[0]) return;
+
+      const regRes = await pool.query<{
+        universityRollNumber: string | null;
+        selectedPathwayTitle: string | null;
+      }>(
+        `SELECT university_roll_number AS "universityRollNumber",
+                selected_pathway_title AS "selectedPathwayTitle"
+         FROM public.internship_registrations
+         WHERE user_id = $1
+         LIMIT 1`,
+        [params.userId]
+      );
+
+      const secret = (process.env.GOOGLE_SHEET_WEBHOOK_SECRET || "").trim();
+      const amountRupees =
+        params.totalPaise != null ? Math.round(Number(params.totalPaise) / 100) : null;
+
+      const res = await fetch(webAppUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret,
+          phone: normalizedPhone,
+          tenDigitPhone: normalizedPhone.slice(-10),
+          studentName: params.studentName || "",
+          universityRollNumber:
+            regRes.rows[0]?.universityRollNumber || params.universityRollNumber || "",
+          paymentStatus: "PAID",
+          orderNumber: params.orderNumber || "",
+          paymentId: params.paymentId || "",
+          amountRupees,
+          pathwayTitle:
+            regRes.rows[0]?.selectedPathwayTitle || intRes.rows[0].title || "",
+          paidAt: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!res.ok) {
+        console.warn(
+          `[InternshipSheet] Payment webhook returned HTTP ${res.status} for ***${normalizedPhone.slice(-4)}`
+        );
+      }
+    } catch (err: any) {
+      console.warn(
+        `[InternshipSheet] Failed to notify sheet of payment for ***${normalizedPhone.slice(-4)}:`,
+        err?.message || err
+      );
+    }
+  },
 };
 
 export function parseGoogleFormYearOfStudy(raw: string | number | null | undefined): number | null {
