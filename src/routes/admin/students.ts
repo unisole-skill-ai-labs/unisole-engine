@@ -11,6 +11,7 @@ const passwordAdminGuard = requireRole(["SUPER_ADMIN", "ADMIN"]);
 adminStudentsRouter.get("/", usersController.list);
 adminStudentsRouter.post("/", validateBody({ required: ["phone"] }), usersController.create);
 adminStudentsRouter.post("/bulk-password", passwordAdminGuard, adminStudentPasswordController.bulkSetTempPasswords);
+adminStudentsRouter.get("/:id/details", usersController.getDetailsById);
 adminStudentsRouter.get("/:id", usersController.getById);
 adminStudentsRouter.put("/:id", usersController.update);
 adminStudentsRouter.delete("/:id", usersController.delete);
