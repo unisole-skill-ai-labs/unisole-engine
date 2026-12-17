@@ -37,6 +37,19 @@ export const enrollmentsController = {
     res.json(await enrollmentsService.update(req.params.id, req.body, req.user));
   }),
 
+  updatePayLater: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const adminUser = {
+      id: req.user?.id || "admin",
+      name: req.user?.name || "Admin",
+    };
+    const updatedOrder = await enrollmentsService.updatePayLater(req.params.id, req.body || {}, adminUser);
+    res.json({
+      success: true,
+      data: updatedOrder,
+      message: "Pay Later order updated",
+    });
+  }),
+
   adminRevoke: asyncHandler(async (req: CustomRequest, res: Response) => {
     const adminUser = {
       id: req.user?.id || "admin",

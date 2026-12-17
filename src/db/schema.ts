@@ -1124,6 +1124,8 @@ export const orders = pgTable(
     totalPaise: bigint("total_paise", { mode: "number" }).default(0).notNull(),
     currency: varchar({ length: 3 }).default("INR").notNull(),
     status: orderStatus().default("PENDING").notNull(),
+    isPayLater: boolean("is_pay_later").default(false).notNull(),
+    dueDate: timestamp("due_date", { withTimezone: true, mode: "string" }),
     notes: text(),
     metadata: jsonb("metadata").default(sql`'{}'::jsonb`),
     paidAt: timestamp("paid_at", { withTimezone: true, mode: "string" }),

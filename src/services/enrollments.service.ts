@@ -1,19 +1,28 @@
 import crypto from "crypto";
 import { eq, and, isNull } from "drizzle-orm";
 import { db } from "../db";
-import { enrollments, Enrollment, NewEnrollment, ItemType, EnrollmentSource } from "../db/schema";
+import { enrollments, Enrollment, NewEnrollment, ItemType, EnrollmentSource, orders } from "../db/schema";
 import { enrollmentsRepository } from "../repositories/enrollments.repository";
 import { pathwaysRepository } from "../repositories/pathways.repository";
 import { usersRepository } from "../repositories/users.repository";
 import { ordersRepository } from "../repositories/orders.repository";
 import { pricingService } from "./pricing.service";
+import { internshipService } from "./internship.service";
+import { normalizePhone, toTitleCase } from "../helpers/formatters";
 import { ConflictError, NotFoundError, ValidationError, ForbiddenError } from "../errors";
 import { CANONICAL_SEO_OFFERINGS } from "../constants/offerings";
 
+export type AdminGrantPaymentMode = "FREE" | "CASH_PAID" | "PAY_LATER";
+
 export interface ManualGrantDto {
-  userId: string;
+  userId?: string;
+  phone?: string;
+  studentName?: string;
   itemType: ItemType;
   itemId: string;
+  paymentMode?: AdminGrantPaymentMode;
+  dueDate?: string;
+  amountPaise?: number;
   source?: EnrollmentSource;
   expiresAt?: string;
   notes?: string;
@@ -176,21 +185,69 @@ export const enrollmentsService = {
    * on the student's SEO profile and order history.
    */
   async adminManualGrant(dto: ManualGrantDto, adminUser: { id: string; name: string }): Promise<Enrollment> {
-    if (!dto.userId || !dto.itemType || !dto.itemId) {
-      throw new ValidationError("userId, itemType, and itemId are required for manual grant");
+    if ((!dto.userId && !dto.phone) || !dto.itemType || !dto.itemId) {
+      throw new ValidationError("userId or phone, plus itemType and itemId are required for manual grant");
     }
 
-    const targetUser = await usersRepository.getById(dto.userId);
+    const paymentMode: AdminGrantPaymentMode = dto.paymentMode || "FREE";
+    if (!["FREE", "CASH_PAID", "PAY_LATER"].includes(paymentMode)) {
+      throw new ValidationError("Invalid paymentMode. Must be FREE, CASH_PAID, or PAY_LATER");
+    }
+
+    let parsedDueDateIso: string | null = null;
+    if (paymentMode === "PAY_LATER") {
+      if (!dto.dueDate || isNaN(Date.parse(dto.dueDate))) {
+        throw new ValidationError("A valid dueDate is required for Pay Later enrollments");
+      }
+      parsedDueDateIso = new Date(dto.dueDate).toISOString();
+    } else if (dto.dueDate && !isNaN(Date.parse(dto.dueDate))) {
+      parsedDueDateIso = new Date(dto.dueDate).toISOString();
+    }
+
+    let targetUser = dto.userId ? await usersRepository.getById(dto.userId) : null;
+    if (!targetUser && dto.phone) {
+      const normalized = normalizePhone(dto.phone);
+      if (!normalized) {
+        throw new ValidationError("Invalid 10-digit WhatsApp/mobile phone number");
+      }
+      targetUser = await usersRepository.getByPhone(normalized);
+      if (!targetUser) {
+        const cleanName = dto.studentName ? toTitleCase(dto.studentName.trim()) : undefined;
+        targetUser = await usersRepository.create({
+          phone: normalized,
+          name: cleanName || undefined,
+          role: "STUDENT",
+          isActive: true,
+          signupSource: "ADMIN_MANUAL",
+        });
+      }
+    }
     if (!targetUser) throw new NotFoundError("Target user not found");
 
-    const existing = await enrollmentsRepository.getActiveByUserAndItem(dto.userId, dto.itemType, dto.itemId);
+    const existing = await enrollmentsRepository.getActiveByUserAndItem(targetUser.id, dto.itemType, dto.itemId);
     if (existing) {
       throw new ConflictError(`User is already actively enrolled in this ${dto.itemType.toLowerCase()}`);
     }
 
     const itemTitle = await this.resolveItemDisplayTitle(dto.itemType, dto.itemId);
 
-    // Generate Order Number
+    let resolvedAmountPaise = 0;
+    if (paymentMode === "CASH_PAID" || paymentMode === "PAY_LATER") {
+      if (dto.amountPaise !== undefined && dto.amountPaise !== null && Number(dto.amountPaise) >= 0) {
+        resolvedAmountPaise = Math.round(Number(dto.amountPaise));
+      } else {
+        try {
+          const priceInfo = await pricingService.resolveItemPrice(dto.itemType, dto.itemId);
+          resolvedAmountPaise = Number(priceInfo?.pricePaise) || 0;
+        } catch {
+          resolvedAmountPaise = 0;
+        }
+      }
+      if (paymentMode === "PAY_LATER" && resolvedAmountPaise <= 0) {
+        throw new ValidationError("Cannot create a Pay Later enrollment with ₹0 price");
+      }
+    }
+
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     const randomHex = crypto.randomBytes(3).toString("hex").toUpperCase();
     const orderNumber = `ORD-${dateStr}-${randomHex}`;
@@ -202,7 +259,10 @@ export const enrollmentsService = {
     const customerPhone = targetUser.phone || "";
     const customerName = targetUser.name || "Student";
 
-    // 1. Create ₹0 COMPLETED/PAID Order record for the manual grant
+    const isPayLater = paymentMode === "PAY_LATER";
+    const orderStatus = isPayLater ? "PENDING" : "PAID";
+    const nowIso = new Date().toISOString();
+
     let orderId: string | undefined = undefined;
     try {
       const createdOrder = await ordersRepository.create(
@@ -212,15 +272,25 @@ export const enrollmentsService = {
           customerName,
           customerEmail,
           customerPhone,
-          subtotalPaise: 0,
+          subtotalPaise: resolvedAmountPaise,
           discountPaise: 0,
-          totalPaise: 0,
+          totalPaise: resolvedAmountPaise,
           currency: "INR",
-          status: "PAID",
-          paidAt: new Date().toISOString(),
-          notes: dto.notes || `Admin manual enrollment grant by ${adminUser.name}`,
+          status: orderStatus,
+          isPayLater,
+          dueDate: parsedDueDateIso,
+          paidAt: isPayLater ? null : nowIso,
+          notes:
+            dto.notes ||
+            (isPayLater
+              ? `Pay Later granted by ${adminUser.name} (Due: ${parsedDueDateIso?.slice(0, 10)})`
+              : paymentMode === "CASH_PAID"
+              ? `Cash / Offline payment recorded by ${adminUser.name}`
+              : `Admin manual enrollment grant by ${adminUser.name}`),
           metadata: {
             grantSource: dto.source || "ADMIN_MANUAL",
+            paymentMode,
+            paymentMethod: paymentMode === "CASH_PAID" ? "CASH_OFFLINE" : undefined,
             grantedBy: adminUser.id,
             grantedByName: adminUser.name,
             itemType: dto.itemType,
@@ -232,34 +302,116 @@ export const enrollmentsService = {
             itemType: dto.itemType,
             itemId: dto.itemId,
             itemTitle,
-            unitPricePaise: 0,
+            unitPricePaise: resolvedAmountPaise,
             quantity: 1,
-            totalPricePaise: 0,
+            totalPricePaise: resolvedAmountPaise,
             metadata: {
               grantSource: dto.source || "ADMIN_MANUAL",
+              paymentMode,
             },
           },
         ]
       );
       orderId = createdOrder.id;
     } catch (orderErr) {
-      console.warn("[EnrollmentsService] Failed to create complimentary order for manual grant:", orderErr);
+      console.warn("[EnrollmentsService] Failed to create order for manual grant:", orderErr);
+      if (isPayLater) {
+        throw new ValidationError("Failed to create Pay Later order");
+      }
     }
 
-    // 2. Create the active enrollment linked to the new order
     const newEnrollment = await enrollmentsRepository.create({
-      userId: dto.userId,
+      userId: targetUser.id,
       itemType: dto.itemType,
       itemId: dto.itemId,
       pathwayId: dto.itemType === "PATHWAY" ? dto.itemId : undefined,
       orderId,
       source: dto.source || "ADMIN_MANUAL",
       status: "ACTIVE",
-      enrolledAt: new Date().toISOString(),
+      enrolledAt: nowIso,
       expiresAt: dto.expiresAt,
     });
 
+    if (paymentMode === "CASH_PAID") {
+      void internshipService.notifyGoogleSheetPaymentPaid({
+        userId: targetUser.id,
+        phone: targetUser.phone,
+        studentName: targetUser.name,
+        universityRollNumber: (targetUser as any).universityRollNumber || null,
+        orderNumber,
+        paymentId: "CASH_OFFLINE",
+        totalPaise: resolvedAmountPaise,
+        itemIds: [dto.itemId],
+      });
+    }
+
     return newEnrollment;
+  },
+
+  async updatePayLater(
+    enrollmentId: string,
+    body: { dueDate?: string; markAsPaid?: boolean; notes?: string },
+    adminUser: { id: string; name: string }
+  ) {
+    const enr = await enrollmentsRepository.getById(enrollmentId);
+    if (!enr) throw new NotFoundError("Enrollment not found");
+    if (!enr.orderId) {
+      throw new ValidationError("This enrollment has no linked order to update");
+    }
+
+    const order = await ordersRepository.getById(enr.orderId);
+    if (!order) throw new NotFoundError("Linked order not found");
+
+    const updates: Record<string, any> = {
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (body.dueDate !== undefined) {
+      if (!body.dueDate || isNaN(Date.parse(body.dueDate))) {
+        throw new ValidationError("Invalid dueDate format");
+      }
+      updates.dueDate = new Date(body.dueDate).toISOString();
+    }
+
+    if (body.markAsPaid) {
+      updates.status = "PAID";
+      updates.paidAt = new Date().toISOString();
+      const prevMeta = (typeof order.metadata === "object" && order.metadata !== null ? order.metadata : {}) as Record<string, any>;
+      updates.metadata = {
+        ...prevMeta,
+        paymentMethod: "CASH_OFFLINE",
+        settledBy: adminUser.id,
+        settledByName: adminUser.name,
+      };
+    }
+
+    if (typeof body.notes === "string" && body.notes.trim()) {
+      updates.notes = body.notes.trim();
+    }
+
+    const [updatedOrder] = await db
+      .update(orders)
+      .set(updates)
+      .where(eq(orders.id, order.id))
+      .returning();
+
+    if (body.markAsPaid) {
+      const targetUser = await usersRepository.getById(enr.userId);
+      if (targetUser) {
+        void internshipService.notifyGoogleSheetPaymentPaid({
+          userId: targetUser.id,
+          phone: targetUser.phone,
+          studentName: targetUser.name,
+          universityRollNumber: (targetUser as any).universityRollNumber || null,
+          orderNumber: updatedOrder.orderNumber,
+          paymentId: "CASH_OFFLINE",
+          totalPaise: updatedOrder.totalPaise,
+          itemIds: ([enr.pathwayId || enr.itemId].filter(Boolean) as string[]),
+        });
+      }
+    }
+
+    return updatedOrder;
   },
 
   /**

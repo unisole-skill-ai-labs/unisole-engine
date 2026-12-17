@@ -1,16 +1,17 @@
 import crypto from "crypto";
-import { eq, or } from "drizzle-orm";
+import { eq, or, and, ne, gte, isNotNull, inArray } from "drizzle-orm";
 import { db } from "../db";
 import { razorpayService } from "./razorpay.service";
 import { paymentsRepository } from "../repositories/payments.repository";
 import { ordersRepository } from "../repositories/orders.repository";
 import { enrollmentsRepository } from "../repositories/enrollments.repository";
 import { usersRepository } from "../repositories/users.repository";
-import { leads } from "../db/schema";
-import { Payment } from "../db/schema";
-import { NotFoundError, ValidationError, ConflictError } from "../errors";
+import { leads, orders, orderItems, Payment } from "../db/schema";
+import { NotFoundError, ValidationError, ConflictError, UnauthorizedError } from "../errors";
 import { normalizePhone } from "../helpers/formatters";
 import { internshipService } from "./internship.service";
+
+const inFlightVerifications = new Map<string, Promise<any>>();
 
 export const paymentsService = {
   async list(user?: { id: string; role: string }): Promise<Payment[]> {
@@ -32,7 +33,7 @@ export const paymentsService = {
     providerOrderId?: string;
     providerPaymentId?: string;
     providerSignature?: string;
-    orderId?: number;
+    orderId?: string | number;
     userId?: string;
     phone?: string;
     [key: string]: any;
@@ -61,6 +62,34 @@ export const paymentsService = {
     if (!providerOrderId || !providerPaymentId) {
       throw new ValidationError("providerOrderId (or razorpay_order_id) and providerPaymentId (or razorpay_payment_id) are required");
     }
+
+    const lockKey = `${providerOrderId}:${providerPaymentId}`;
+    const existingFlight = inFlightVerifications.get(lockKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const runPromise = this._verifyPaymentInternal({
+      ...body,
+      providerOrderId,
+      providerPaymentId,
+      providerSignature,
+    }).finally(() => {
+      inFlightVerifications.delete(lockKey);
+    });
+    inFlightVerifications.set(lockKey, runPromise);
+    return runPromise;
+  },
+
+  async _verifyPaymentInternal(body: {
+    providerOrderId: string;
+    providerPaymentId: string;
+    providerSignature?: string;
+    orderId?: string | number;
+    userId?: string;
+    phone?: string;
+  }) {
+    const { providerOrderId, providerPaymentId, providerSignature } = body;
 
     // 1. Signature Verification with direct gateway fallback
     let isVerified = false;
@@ -112,6 +141,8 @@ export const paymentsService = {
     if (!targetUserId) {
       throw new NotFoundError("User not found for this transaction");
     }
+
+    const wasAlreadyPaid = Boolean(order && order.status === "PAID" && payment?.status === "SUCCESS");
 
     // If payment record wasn't pre-created, create it now
     if (!payment) {
@@ -185,6 +216,41 @@ export const paymentsService = {
       order.status = "PAID";
     }
 
+    // Supersede older abandoned PENDING orders for the same user & item(s)
+    if (order && !wasAlreadyPaid) {
+      try {
+        const fulfilledItemIds = (order.items || []).map((it: any) => it.itemId).filter(Boolean);
+        if (fulfilledItemIds.length > 0) {
+          const siblingPendingOrders = await db
+            .select({ id: orders.id })
+            .from(orders)
+            .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+            .where(
+              and(
+                eq(orders.userId, targetUserId),
+                eq(orders.status, "PENDING"),
+                eq(orders.isPayLater, false),
+                ne(orders.id, order.id),
+                inArray(orderItems.itemId, fulfilledItemIds)
+              )
+            );
+          const staleIds = Array.from(new Set(siblingPendingOrders.map((r) => r.id)));
+          if (staleIds.length > 0) {
+            await db
+              .update(orders)
+              .set({
+                status: "FAILED",
+                notes: `Superseded by paid order ${order.orderNumber || order.id}`,
+                updatedAt: new Date().toISOString(),
+              })
+              .where(inArray(orders.id, staleIds));
+          }
+        }
+      } catch (cleanupErr) {
+        console.warn("[PaymentsService] Superseded pending order cleanup warning:", cleanupErr);
+      }
+    }
+
     // 4. Fulfill Polymorphic Enrollments
     const enrolledItems = [];
     const itemsToFulfill = order?.items && order.items.length > 0
@@ -221,9 +287,9 @@ export const paymentsService = {
       }
     }
 
-    // 5. Update User metadata for backward compatibility
+    // 5. Update User metadata for backward compatibility (skip duplicate side-effects if already paid)
     const user = await usersRepository.getById(targetUserId);
-    if (user) {
+    if (user && !wasAlreadyPaid) {
       const userMeta = (typeof user.metadata === "object" && user.metadata !== null)
         ? (user.metadata as Record<string, any>)
         : {};
@@ -284,19 +350,16 @@ export const paymentsService = {
    * Handle Razorpay Webhook events.
    */
   async handleWebhook(rawBody: Buffer | string | undefined, signature: string | undefined, body: any) {
-    const secret = process.env.RAZORPAY_WEBHOOK_SECRET || "unisole_webhook_secret_2026";
+    const configuredSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    if (signature && rawBody) {
-      try {
-        const expectedSignature = crypto
-          .createHmac("sha256", secret)
-          .update(rawBody)
-          .digest("hex");
-        if (expectedSignature !== signature) {
-          console.warn("[Razorpay Webhook] Signature mismatch.");
-        }
-      } catch (err) {
-        console.warn("[Razorpay Webhook] Signature verification error:", err);
+    if (configuredSecret) {
+      if (!signature || !rawBody) {
+        throw new UnauthorizedError("Missing Razorpay webhook signature");
+      }
+      const isValid = razorpayService.verifyWebhookSignature(rawBody, signature);
+      if (!isValid) {
+        console.warn("[Razorpay Webhook] Signature mismatch — rejecting request.");
+        throw new UnauthorizedError("Invalid Razorpay webhook signature");
       }
     }
 
@@ -350,6 +413,76 @@ export const paymentsService = {
       orderId: result.order?.id,
       enrolledCount: result.enrolledItems.length,
     };
+  },
+
+  /**
+   * Check Razorpay directly for a single PENDING order and fulfill it if captured.
+   */
+  async reconcileOrderWithGateway(orderId: string, requesterUserId?: string) {
+    const order = await ordersRepository.getById(orderId);
+    if (!order || (requesterUserId && order.userId !== requesterUserId)) {
+      throw new NotFoundError("Order not found");
+    }
+
+    if (order.status === "PAID") {
+      return { reconciled: false, alreadyPaid: true, order };
+    }
+
+    if (!order.razorpayOrderId) {
+      return { reconciled: false, alreadyPaid: false, order };
+    }
+
+    const captured = await razorpayService.fetchCapturedPaymentForOrder(order.razorpayOrderId);
+    if (!captured) {
+      return { reconciled: false, alreadyPaid: false, order };
+    }
+
+    const verified = await this.verifyPayment({
+      providerOrderId: order.razorpayOrderId,
+      providerPaymentId: captured.id,
+      providerSignature: "webhook_verified",
+      orderId: order.id,
+    });
+
+    return {
+      reconciled: true,
+      alreadyPaid: false,
+      order: verified.order,
+      payment: verified.payment,
+    };
+  },
+
+  /**
+   * Background sweeper: checks recent PENDING orders (last 48h) against Razorpay API.
+   */
+  async sweepPendingGatewayPayments(): Promise<{ checked: number; reconciled: number }> {
+    const cutoffIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+    const pendingRows = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.status, "PENDING"),
+          isNotNull(orders.razorpayOrderId),
+          gte(orders.createdAt, cutoffIso)
+        )
+      )
+      .limit(50);
+
+    let reconciled = 0;
+    for (const row of pendingRows) {
+      try {
+        const res = await this.reconcileOrderWithGateway(row.id);
+        if (res.reconciled) reconciled++;
+      } catch (err) {
+        console.warn(`[PaymentsSweeper] Failed to reconcile order ${row.id}:`, err);
+      }
+    }
+
+    if (reconciled > 0) {
+      console.log(`[PaymentsSweeper] Reconciled ${reconciled}/${pendingRows.length} pending orders with Razorpay.`);
+    }
+    return { checked: pendingRows.length, reconciled };
   },
 };
 
