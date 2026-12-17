@@ -348,7 +348,19 @@ export const formsService = {
       throw new NotFoundError(`Form '${slug}' not found`);
     }
 
-    const updated = await formsRepository.update(slug, updates);
+    const mergedUpdates = { ...updates };
+    if (updates.metadata && typeof updates.metadata === "object") {
+      const existingMeta =
+        form.metadata && typeof form.metadata === "object"
+          ? (form.metadata as Record<string, unknown>)
+          : {};
+      mergedUpdates.metadata = {
+        ...existingMeta,
+        ...updates.metadata,
+      };
+    }
+
+    const updated = await formsRepository.update(slug, mergedUpdates);
     return {
       success: true,
       message: "Form updated successfully",
