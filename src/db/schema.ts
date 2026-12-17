@@ -1927,8 +1927,8 @@ export const leadCallLogs = pgTable(
 // SURVEYS & RESPONSES
 // ============================================================
 
-export const surveys = pgTable(
-  "surveys",
+export const forms = pgTable(
+  "forms",
   {
     id: varchar({ length: 50 }).primaryKey().notNull(),
     slug: varchar({ length: 100 }).unique().notNull(),
@@ -1945,15 +1945,15 @@ export const surveys = pgTable(
       .notNull(),
   },
   (table) => [
-    uniqueIndex("idx_surveys_slug").on(table.slug),
+    uniqueIndex("idx_forms_slug").on(table.slug),
   ]
 );
 
-export const surveyResponses = pgTable(
-  "survey_responses",
+export const formResponses = pgTable(
+  "form_responses",
   {
     id: varchar({ length: 50 }).primaryKey().notNull(),
-    surveyId: varchar("survey_id", { length: 50 }).notNull(),
+    formId: varchar("form_id", { length: 50 }).notNull(),
     userId: varchar("user_id", { length: 50 }),
     leadId: varchar("lead_id", { length: 50 }),
     name: varchar({ length: 255 }),
@@ -1973,16 +1973,16 @@ export const surveyResponses = pgTable(
       .notNull(),
   },
   (table) => [
-    index("idx_survey_responses_survey").on(table.surveyId),
-    index("idx_survey_responses_user").on(table.userId),
-    index("idx_survey_responses_lead").on(table.leadId),
-    index("idx_survey_responses_phone").on(table.phone),
-    index("idx_survey_responses_college").on(table.collegeName),
-    index("idx_survey_responses_stream").on(table.stream),
+    index("idx_form_responses_form").on(table.formId),
+    index("idx_form_responses_user").on(table.userId),
+    index("idx_form_responses_lead").on(table.leadId),
+    index("idx_form_responses_phone").on(table.phone),
+    index("idx_form_responses_college").on(table.collegeName),
+    index("idx_form_responses_stream").on(table.stream),
     foreignKey({
-      columns: [table.surveyId],
-      foreignColumns: [surveys.id],
-      name: "fk_survey_responses_survey",
+      columns: [table.formId],
+      foreignColumns: [forms.id],
+      name: "fk_form_responses_form",
     }).onDelete("cascade"),
   ]
 );
@@ -2445,8 +2445,8 @@ export type DailyEodLog = InferSelectModel<typeof dailyEodLogs>;
 export type IaptNainRegistration = InferSelectModel<typeof iaptNainRegistrations>;
 export type Lead = InferSelectModel<typeof leads>;
 export type LeadCallLog = InferSelectModel<typeof leadCallLogs>;
-export type Survey = InferSelectModel<typeof surveys>;
-export type SurveyResponse = InferSelectModel<typeof surveyResponses>;
+export type Form = InferSelectModel<typeof forms>;
+export type FormResponse = InferSelectModel<typeof formResponses>;
 
 // ============================================================
 // INSERT TYPES (write to DB)
@@ -2495,8 +2495,8 @@ export type NewDailyEodLog = InferInsertModel<typeof dailyEodLogs>;
 export type NewIaptNainRegistration = InferInsertModel<typeof iaptNainRegistrations>;
 export type NewLead = InferInsertModel<typeof leads>;
 export type NewLeadCallLog = InferInsertModel<typeof leadCallLogs>;
-export type NewSurvey = InferInsertModel<typeof surveys>;
-export type NewSurveyResponse = InferInsertModel<typeof surveyResponses>;
+export type NewForm = InferInsertModel<typeof forms>;
+export type NewFormResponse = InferInsertModel<typeof formResponses>;
 
 // ============================================================
 // 36. LESSON TRANSCRIPTS & AI GENERATIONS

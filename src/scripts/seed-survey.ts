@@ -1,5 +1,5 @@
 import { db, pool } from "../db";
-import { surveys } from "../db/schema";
+import { forms } from "../db/schema";
 import { eq } from "drizzle-orm";
 import { studentSurveySchema } from "../constants/defaultSurvey";
 async function seed() {
@@ -7,14 +7,14 @@ async function seed() {
   try {
     const [existing] = await db
       .select()
-      .from(surveys)
-      .where(eq(surveys.slug, studentSurveySchema.slug))
+      .from(forms)
+      .where(eq(forms.slug, studentSurveySchema.slug))
       .limit(1);
 
     if (existing) {
-      console.log("[SEED] Survey already exists. Updating schema...");
+      console.log("[SEED] Form already exists. Updating schema...");
       await db
-        .update(surveys)
+        .update(forms)
         .set({
           title: studentSurveySchema.title,
           description: studentSurveySchema.description,
@@ -22,9 +22,9 @@ async function seed() {
           isActive: true,
           updatedAt: new Date().toISOString(),
         })
-        .where(eq(surveys.slug, studentSurveySchema.slug));
+        .where(eq(forms.slug, studentSurveySchema.slug));
     } else {
-      await db.insert(surveys).values({
+      await db.insert(forms).values({
         id: "srv_student_skills_2026",
         slug: studentSurveySchema.slug,
         title: studentSurveySchema.title,

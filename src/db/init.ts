@@ -915,9 +915,24 @@ export async function initializeDatabase() {
       ON CONFLICT ("code") DO NOTHING;
     `);
 
-    // 14. Surveys and Survey Responses
-    await execSqlSafe("survey_tables", `
-      CREATE TABLE IF NOT EXISTS "public"."surveys" (
+    // 14. Forms and Form Responses (idempotently migrate legacy surveys -> forms)
+    await execSqlSafe("form_tables_migrate_and_create", `
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'surveys')
+           AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'forms') THEN
+          ALTER TABLE "public"."surveys" RENAME TO "forms";
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'survey_responses')
+           AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'form_responses') THEN
+          ALTER TABLE "public"."survey_responses" RENAME TO "form_responses";
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'form_responses' AND column_name = 'survey_id') THEN
+          ALTER TABLE "public"."form_responses" RENAME COLUMN "survey_id" TO "form_id";
+        END IF;
+      END $$;
+
+      CREATE TABLE IF NOT EXISTS "public"."forms" (
         "id" VARCHAR(50) PRIMARY KEY,
         "slug" VARCHAR(100) UNIQUE NOT NULL,
         "title" VARCHAR(255) NOT NULL,
@@ -929,9 +944,9 @@ export async function initializeDatabase() {
         "updated_at" TIMESTAMPTZ DEFAULT NOW() NOT NULL
       );
 
-      CREATE TABLE IF NOT EXISTS "public"."survey_responses" (
+      CREATE TABLE IF NOT EXISTS "public"."form_responses" (
         "id" VARCHAR(50) PRIMARY KEY,
-        "survey_id" VARCHAR(50) NOT NULL REFERENCES "public"."surveys"("id") ON DELETE CASCADE,
+        "form_id" VARCHAR(50) NOT NULL REFERENCES "public"."forms"("id") ON DELETE CASCADE,
         "user_id" VARCHAR(50),
         "lead_id" VARCHAR(50),
         "name" VARCHAR(255),
@@ -947,21 +962,21 @@ export async function initializeDatabase() {
         "updated_at" TIMESTAMPTZ DEFAULT NOW() NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_surveys_slug ON "public"."surveys"("slug");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_survey ON "public"."survey_responses"("survey_id");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_user ON "public"."survey_responses"("user_id");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_lead ON "public"."survey_responses"("lead_id");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_phone ON "public"."survey_responses"("phone");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_college ON "public"."survey_responses"("college_name");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_stream ON "public"."survey_responses"("stream");
-      CREATE INDEX IF NOT EXISTS idx_survey_responses_created ON "public"."survey_responses"("created_at" DESC);
+      CREATE INDEX IF NOT EXISTS idx_forms_slug ON "public"."forms"("slug");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_form ON "public"."form_responses"("form_id");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_user ON "public"."form_responses"("user_id");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_lead ON "public"."form_responses"("lead_id");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_phone ON "public"."form_responses"("phone");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_college ON "public"."form_responses"("college_name");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_stream ON "public"."form_responses"("stream");
+      CREATE INDEX IF NOT EXISTS idx_form_responses_created ON "public"."form_responses"("created_at" DESC);
     `);
 
-    // 15. Auto-seed Student Skills Survey definition
+    // 15. Auto-seed Student Skills Form definition if not already present
     try {
       const surveyJson = JSON.stringify(studentSurveySchema).replace(/'/g, "''");
-      await execSqlSafe("survey_default_seed", `
-        INSERT INTO "public"."surveys" ("id", "slug", "title", "description", "schema", "is_active", "metadata", "created_at", "updated_at")
+      await execSqlSafe("form_default_seed", `
+        INSERT INTO "public"."forms" ("id", "slug", "title", "description", "schema", "is_active", "metadata", "created_at", "updated_at")
         VALUES (
           'srv_student_skills_2026',
           '${studentSurveySchema.slug}',
@@ -969,16 +984,11 @@ export async function initializeDatabase() {
           '${studentSurveySchema.description.replace(/'/g, "''")}',
           '${surveyJson}'::jsonb,
           TRUE,
-          '{"category": "CAREER_ASPIRATIONS", "origin": "GOOGLE_FORM_MIGRATION"}'::jsonb,
+          '{"category": "CAREER_ASPIRATIONS", "origin": "GOOGLE_FORM_MIGRATION", "formType": "LEGACY_SURVEY"}'::jsonb,
           NOW(),
           NOW()
         )
-        ON CONFLICT ("slug") DO UPDATE SET
-          "title" = EXCLUDED."title",
-          "description" = EXCLUDED."description",
-          "schema" = EXCLUDED."schema",
-          "is_active" = TRUE,
-          "updated_at" = NOW();
+        ON CONFLICT ("slug") DO NOTHING
       `);
     } catch (e) {
       console.warn("[DB-INIT] Warning seeding default survey:", e);
