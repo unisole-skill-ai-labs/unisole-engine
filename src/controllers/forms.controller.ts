@@ -1,17 +1,17 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../middleware/async-handler";
-import { surveysService } from "../services/surveys.service";
+import { formsService } from "../services/forms.service";
 import { CustomRequest } from "../middleware/auth";
 
-export const surveysController = {
+export const formsController = {
   // Public
-  getPublicSurvey: asyncHandler(async (req: Request, res: Response) => {
+  getPublicForm: asyncHandler(async (req: Request, res: Response) => {
     const slug = req.params.slug;
-    const result = await surveysService.getPublicSurvey(slug);
+    const result = await formsService.getPublicForm(slug);
     res.status(200).json(result);
   }),
 
-  submitSurvey: asyncHandler(async (req: Request, res: Response) => {
+  submitForm: asyncHandler(async (req: Request, res: Response) => {
     const slug = req.params.slug;
     const metadata = {
       ip: req.ip || req.headers["x-forwarded-for"] || "",
@@ -19,7 +19,7 @@ export const surveysController = {
       referrer: req.headers["referer"] || "",
     };
 
-    const result = await surveysService.submitSurvey(slug, {
+    const result = await formsService.submitForm(slug, {
       ...req.body,
       metadata: {
         ...metadata,
@@ -30,20 +30,31 @@ export const surveysController = {
   }),
 
   // Admin
-  listSurveys: asyncHandler(async (req: CustomRequest, res: Response) => {
-    const result = await surveysService.listSurveys();
+  listForms: asyncHandler(async (_req: CustomRequest, res: Response) => {
+    const result = await formsService.listForms();
     res.status(200).json(result);
   }),
 
-  getSurveyDetail: asyncHandler(async (req: CustomRequest, res: Response) => {
+  createForm: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await formsService.createForm(req.body);
+    res.status(201).json(result);
+  }),
+
+  getFormDetail: asyncHandler(async (req: CustomRequest, res: Response) => {
     const slug = req.params.slug;
-    const result = await surveysService.getSurveyDetail(slug);
+    const result = await formsService.getFormDetail(slug);
     res.status(200).json(result);
   }),
 
-  updateSurvey: asyncHandler(async (req: CustomRequest, res: Response) => {
+  updateForm: asyncHandler(async (req: CustomRequest, res: Response) => {
     const slug = req.params.slug;
-    const result = await surveysService.updateSurvey(slug, req.body);
+    const result = await formsService.updateForm(slug, req.body);
+    res.status(200).json(result);
+  }),
+
+  deleteForm: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const slug = req.params.slug;
+    const result = await formsService.deleteForm(slug);
     res.status(200).json(result);
   }),
 
@@ -51,7 +62,7 @@ export const surveysController = {
     const slug = req.params.slug;
     const { collegeName, stream, yearOfStudy, search, limit, offset } = req.query;
 
-    const result = await surveysService.listResponses(slug, {
+    const result = await formsService.listResponses(slug, {
       collegeName: collegeName as string | undefined,
       stream: stream as string | undefined,
       yearOfStudy: yearOfStudy as string | undefined,
@@ -64,13 +75,13 @@ export const surveysController = {
 
   getStats: asyncHandler(async (req: CustomRequest, res: Response) => {
     const slug = req.params.slug;
-    const result = await surveysService.getStats(slug);
+    const result = await formsService.getStats(slug);
     res.status(200).json(result);
   }),
 
   exportCsv: asyncHandler(async (req: CustomRequest, res: Response) => {
     const slug = req.params.slug;
-    const csvContent = await surveysService.exportCsv(slug);
+    const csvContent = await formsService.exportCsv(slug);
     res.setHeader("Content-Type", "text/csv");
     res.setHeader("Content-Disposition", `attachment; filename="${slug}-responses.csv"`);
     res.status(200).send(csvContent);

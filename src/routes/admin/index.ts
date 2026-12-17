@@ -22,7 +22,7 @@ import { adminMyWorkRouter } from "./my-work";
 import { adminOrdersRouter } from "./orders";
 import { adminPricingRouter } from "./pricing";
 import { adminCouponsRouter } from "./coupons";
-import { adminSurveysRouter } from "./surveys";
+import { adminFormsRouter } from "./forms";
 import { adminDashboardRouter } from "./dashboard";
 import { adminMentorshipRouter } from "./mentorship";
 import { adminSubmissionsRouter } from "./submissions";
@@ -74,7 +74,8 @@ adminRouter.use("/attendance", adminAttendanceRouter);
 adminRouter.use("/certificates", adminCertificatesRouter);
 adminRouter.use("/submissions", adminSubmissionsRouter);
 adminRouter.use("/presentations", adminPresentationsRouter);
-adminRouter.use("/surveys", adminSurveysRouter);
+adminRouter.use("/forms", adminFormsRouter);
+adminRouter.use("/surveys", adminFormsRouter);
 adminRouter.use("/mentorship", adminMentorshipRouter);
 
 // Financial Management & Pricing Suite (Super Admin & Admin)

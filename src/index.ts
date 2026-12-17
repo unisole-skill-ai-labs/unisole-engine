@@ -17,7 +17,7 @@ import { webhooksRouter } from "./routes/webhooks";
 import { iaptRouter } from "./routes/iapt";
 import { internshipRouter } from "./routes/internship";
 import { workshopRouter } from "./routes/workshop";
-import { surveysPublicRouter } from "./routes/surveys";
+import { formsPublicRouter } from "./routes/forms";
 import { ordersRouter } from "./routes/orders";
 import { paymentsRouter } from "./routes/payments";
 import { smartboardRouter } from "./routes/smartboard";
@@ -104,8 +104,10 @@ app.use("/api/internship", internshipRouter);
 app.use("/api/v1/internship", internshipRouter);
 app.use("/api/workshop", workshopRouter);
 app.use("/api/public/workshop", workshopRouter);
-app.use("/api/surveys", surveysPublicRouter);
-app.use("/api/public/surveys", surveysPublicRouter);
+app.use("/api/forms", formsPublicRouter);
+app.use("/api/public/forms", formsPublicRouter);
+app.use("/api/surveys", formsPublicRouter);
+app.use("/api/public/surveys", formsPublicRouter);
 
 
 app.use(notFound);

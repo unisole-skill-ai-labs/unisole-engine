@@ -31,8 +31,8 @@ import {
   dailyEodLogs,
   leads,
   leadCallLogs,
-  surveys,
-  surveyResponses,
+  forms,
+  formResponses,
 } from "./schema";
 
 export const usersRelations = relations(users, ({ many }) => ({
@@ -372,17 +372,17 @@ export const leadCallLogsRelations = relations(leadCallLogs, ({ one }) => ({
   }),
 }));
 
-export const surveysRelations = relations(surveys, ({ many }) => ({
-  responses: many(surveyResponses),
+export const formsRelations = relations(forms, ({ many }) => ({
+  responses: many(formResponses),
 }));
 
-export const surveyResponsesRelations = relations(surveyResponses, ({ one }) => ({
-  survey: one(surveys, {
-    fields: [surveyResponses.surveyId],
-    references: [surveys.id],
+export const formResponsesRelations = relations(formResponses, ({ one }) => ({
+  form: one(forms, {
+    fields: [formResponses.formId],
+    references: [forms.id],
   }),
   user: one(users, {
-    fields: [surveyResponses.userId],
+    fields: [formResponses.userId],
     references: [users.id],
   }),
 }));
