@@ -13,4 +13,5 @@ ordersRouter.get("/", authMiddleware, ordersController.listMyOrders);
 ordersRouter.get("/my-orders", authMiddleware, ordersController.listMyOrders);
 ordersRouter.get("/dues", authMiddleware, ordersController.listMyDues);
 ordersRouter.post("/:id/pay-due", authMiddleware, ordersController.payDueOrder);
+ordersRouter.post("/:id/reconcile", authMiddleware, ordersController.reconcileMyOrder);
 ordersRouter.get("/:id", authMiddleware, ordersController.getById);

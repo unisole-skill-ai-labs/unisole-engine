@@ -28,6 +28,7 @@ import { pool, db } from "./db";
 import { initializeDatabase } from "./db/init";
 import { startDeadlineNotificationScheduler } from "./services/notifications.service";
 import { markStaleProcessingGenerationsFailed } from "./services/ai-generation.service";
+import { paymentsService } from "./services/payments.service";
 import path from "path";
 import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -191,8 +192,20 @@ async function bootstrap() {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
 
+  // Background Razorpay reconciliation sweeper (every 5 minutes)
+  const paymentSweeperTimer = setInterval(() => {
+    void paymentsService.sweepPendingGatewayPayments().catch((err) => {
+      console.warn("[PaymentsSweeper] Interval sweep error:", err);
+    });
+  }, 5 * 60 * 1000);
+  const initialSweepTimeout = setTimeout(() => {
+    void paymentsService.sweepPendingGatewayPayments().catch(() => {});
+  }, 30 * 1000);
+
   const shutdown = async (signal: string) => {
     console.log(`[SHUTDOWN] Received ${signal}. Closing HTTP server and DB pool...`);
+    clearInterval(paymentSweeperTimer);
+    clearTimeout(initialSweepTimeout);
     stopModulesRealtime();
     server.close(async () => {
       await shutdownModules();

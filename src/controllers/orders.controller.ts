@@ -1,5 +1,6 @@
 import { Response } from "express";
 import { ordersService } from "../services/orders.service";
+import { paymentsService } from "../services/payments.service";
 import { ordersRepository } from "../repositories/orders.repository";
 import { asyncHandler } from "../middleware/async-handler";
 import { CustomRequest } from "../middleware/auth";
@@ -220,6 +221,28 @@ export const ordersController = {
       throw new ValidationError("Authentication required");
     }
     const result = await ordersService.payDueOrder(req.params.id, userId);
+    res.json({ success: true, ...result });
+  }),
+
+  /**
+   * Reconcile a single user-owned PENDING order directly with Razorpay
+   * POST /api/orders/:id/reconcile
+   */
+  reconcileMyOrder: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new ValidationError("Authentication required");
+    }
+    const result = await paymentsService.reconcileOrderWithGateway(req.params.id, userId);
+    res.json({ success: true, ...result });
+  }),
+
+  /**
+   * Admin reconcile a single PENDING order directly with Razorpay
+   * POST /api/admin/orders/:id/reconcile
+   */
+  adminReconcileOrder: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await paymentsService.reconcileOrderWithGateway(req.params.id);
     res.json({ success: true, ...result });
   }),
 };

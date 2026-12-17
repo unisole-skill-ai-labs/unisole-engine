@@ -148,4 +148,24 @@ export const razorpayService = {
       return false;
     }
   },
+
+  /**
+   * Fetch all payments attempted for a Razorpay order and return the first captured/authorized one.
+   */
+  async fetchCapturedPaymentForOrder(razorpayOrderId: string): Promise<{ id: string; status: string; order_id?: string } | null> {
+    const client = getClient();
+    if (!client || !razorpayOrderId) return null;
+
+    try {
+      const resp: any = await client.orders.fetchPayments(razorpayOrderId);
+      const items: any[] = Array.isArray(resp?.items) ? resp.items : [];
+      const captured = items.find((p) => p?.status === "captured");
+      if (captured) return captured;
+      const authorized = items.find((p) => p?.status === "authorized");
+      return authorized || null;
+    } catch (err) {
+      console.error(`[RazorpayService] fetchCapturedPaymentForOrder failed for ${razorpayOrderId}:`, err);
+      return null;
+    }
+  },
 };
