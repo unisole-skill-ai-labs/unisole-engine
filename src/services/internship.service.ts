@@ -908,6 +908,7 @@ export const internshipService = {
           ]
         );
         await client.query("COMMIT");
+        void this.notifyInternshipWelcomeWhatsApp(normalizedPhone);
         return {
           status: "created" as const,
           userId: insertRes.rows[0].id,
@@ -1033,6 +1034,56 @@ export const internshipService = {
       throw err;
     } finally {
       client.release();
+    }
+  },
+
+  async notifyInternshipWelcomeWhatsApp(phone: string | null | undefined): Promise<void> {
+    const templateId = (process.env.FAST2SMS_INTERNSHIP_TEMPLATE_ID || "").trim();
+    if (!templateId) return;
+
+    const digits = String(phone || "").replace(/\D/g, "");
+    const tenDigitPhone = digits.length >= 10 ? digits.slice(-10) : "";
+    if (!tenDigitPhone) return;
+
+    if (process.env.FAST2SMS_DRY_RUN === "true") {
+      console.log(
+        `[InternshipWhatsApp][DRY_RUN] Would send Fast2SMS template ${templateId} to ***${tenDigitPhone.slice(-4)}`
+      );
+      return;
+    }
+
+    const apiKey = (process.env.FAST2SMS_API_KEY || "").trim();
+    if (!apiKey) {
+      console.warn("[InternshipWhatsApp] FAST2SMS_API_KEY is not set; skipping template send.");
+      return;
+    }
+
+    try {
+      const url = new URL("https://www.fast2sms.com/dev/whatsapp");
+      url.searchParams.set("authorization", apiKey);
+      url.searchParams.set("message_id", templateId);
+      url.searchParams.set("numbers", tenDigitPhone);
+
+      const res = await fetch(url.toString(), {
+        method: "GET",
+        signal: AbortSignal.timeout(10000),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || data?.return === false) {
+        console.warn(
+          `[InternshipWhatsApp] Fast2SMS returned HTTP ${res.status} for ***${tenDigitPhone.slice(-4)}:`,
+          data
+        );
+        return;
+      }
+      console.log(
+        `[InternshipWhatsApp] Sent template ${templateId} to ***${tenDigitPhone.slice(-4)}`
+      );
+    } catch (err) {
+      console.warn(
+        `[InternshipWhatsApp] Failed sending template ${templateId} to ***${tenDigitPhone.slice(-4)}:`,
+        err
+      );
     }
   },
 
