@@ -1526,6 +1526,8 @@ export async function initializeDatabase() {
       await pool.query(`
         ALTER TABLE "public"."users" ADD COLUMN IF NOT EXISTS "university_roll_number" varchar(64);
         ALTER TABLE "public"."internship_registrations" ADD COLUMN IF NOT EXISTS "university_roll_number" varchar(64);
+        ALTER TABLE "public"."orders" ADD COLUMN IF NOT EXISTS "is_pay_later" boolean DEFAULT false NOT NULL;
+        ALTER TABLE "public"."orders" ADD COLUMN IF NOT EXISTS "due_date" timestamp with time zone;
         ALTER TABLE "public"."internship_registrations" ADD COLUMN IF NOT EXISTS "selected_pathway_id" varchar(50);
         ALTER TABLE "public"."internship_registrations" ADD COLUMN IF NOT EXISTS "selected_pathway_title" varchar(250);
         DO $$ BEGIN

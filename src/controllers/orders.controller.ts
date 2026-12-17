@@ -196,5 +196,31 @@ export const ordersController = {
       count,
     });
   }),
+
+  /**
+   * Student's unpaid Pay Later dues
+   * GET /api/orders/dues
+   */
+  listMyDues: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new ValidationError("Authentication required");
+    }
+    const dues = await ordersService.listMyDues(userId);
+    res.json({ success: true, dues });
+  }),
+
+  /**
+   * Initiate Razorpay checkout for an existing PENDING Pay Later order
+   * POST /api/orders/:id/pay-due
+   */
+  payDueOrder: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const userId = req.user?.id;
+    if (!userId) {
+      throw new ValidationError("Authentication required");
+    }
+    const result = await ordersService.payDueOrder(req.params.id, userId);
+    res.json({ success: true, ...result });
+  }),
 };
 

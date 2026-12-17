@@ -13,9 +13,10 @@ adminEnrollmentsRouter.post(
 );
 adminEnrollmentsRouter.post(
   "/manual-grant",
-  validateBody({ required: ["userId", "itemType", "itemId"] }),
+  validateBody({ required: ["itemType", "itemId"] }),
   enrollmentsController.adminManualGrant
 );
+adminEnrollmentsRouter.patch("/:id/pay-later", enrollmentsController.updatePayLater);
 adminEnrollmentsRouter.post("/:id/revoke", enrollmentsController.adminRevoke);
 adminEnrollmentsRouter.put("/:id", enrollmentsController.update);
 

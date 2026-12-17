@@ -11,4 +11,6 @@ ordersRouter.post("/checkout", ordersController.createCheckout);
 // Authenticated user order queries
 ordersRouter.get("/", authMiddleware, ordersController.listMyOrders);
 ordersRouter.get("/my-orders", authMiddleware, ordersController.listMyOrders);
+ordersRouter.get("/dues", authMiddleware, ordersController.listMyDues);
+ordersRouter.post("/:id/pay-due", authMiddleware, ordersController.payDueOrder);
 ordersRouter.get("/:id", authMiddleware, ordersController.getById);

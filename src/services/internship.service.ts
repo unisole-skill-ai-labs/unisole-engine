@@ -216,11 +216,15 @@ export const internshipService = {
       pool.query(
         `SELECT e.id AS "enrollmentId",
                 e.pathway_id AS "pathwayId",
+                e.source,
                 e.order_id AS "orderId",
                 e.payment_id AS "paymentId",
                 e.enrolled_at AS "enrolledAt",
                 o.order_number AS "orderNumber",
-                o.total_paise AS "totalPaise"
+                o.total_paise AS "totalPaise",
+                o.status AS "orderStatus",
+                o.is_pay_later AS "isPayLater",
+                o.due_date AS "dueDate"
          FROM public.enrollments e
          JOIN public.offerings_pricing op
            ON op.item_type = 'PATHWAY' AND op.item_id = e.pathway_id

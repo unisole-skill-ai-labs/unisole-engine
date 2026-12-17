@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import { eq } from "drizzle-orm";
+import { db, pool } from "../db";
 import { ordersRepository, ListOrdersFilter } from "../repositories/orders.repository";
 import { pricingService } from "./pricing.service";
 import { razorpayService } from "./razorpay.service";
@@ -7,7 +9,7 @@ import { usersRepository } from "../repositories/users.repository";
 import { paymentsRepository } from "../repositories/payments.repository";
 import { enrollmentsRepository } from "../repositories/enrollments.repository";
 import { enrollmentsService } from "./enrollments.service";
-import { Order, OrderItem, ItemType, OrderStatus } from "../db/schema";
+import { Order, OrderItem, ItemType, OrderStatus, orders } from "../db/schema";
 import { NotFoundError, ValidationError, ConflictError } from "../errors";
 import { normalizePhone } from "../helpers/formatters";
 
@@ -450,6 +452,126 @@ export const ordersService = {
     return {
       success: true,
       message: `Order ${order.orderNumber || order.id} deleted permanently`,
+    };
+  },
+
+  /**
+   * Lists all unpaid Pay Later dues for the authenticated student
+   */
+  async listMyDues(userId: string) {
+    const res = await pool.query<{
+      orderId: string;
+      orderNumber: string | null;
+      totalPaise: number;
+      currency: string;
+      dueDate: string | null;
+      createdAt: string;
+      itemType: string | null;
+      itemId: string | null;
+      itemTitle: string | null;
+    }>(
+      `SELECT o.id AS "orderId",
+              o.order_number AS "orderNumber",
+              o.total_paise AS "totalPaise",
+              o.currency,
+              o.due_date AS "dueDate",
+              o.created_at AS "createdAt",
+              oi.item_type AS "itemType",
+              oi.item_id AS "itemId",
+              oi.item_title AS "itemTitle"
+       FROM public.orders o
+       LEFT JOIN LATERAL (
+         SELECT item_type, item_id, item_title
+         FROM public.order_items
+         WHERE order_id = o.id
+         ORDER BY id ASC
+         LIMIT 1
+       ) oi ON true
+       WHERE o.user_id = $1
+         AND o.status = 'PENDING'
+         AND o.is_pay_later = true
+         AND o.total_paise > 0
+       ORDER BY o.due_date ASC NULLS LAST, o.created_at DESC`,
+      [userId]
+    );
+    return res.rows;
+  },
+
+  /**
+   * Creates a Razorpay order for an existing PENDING Pay Later order
+   */
+  async payDueOrder(orderId: string, userId: string) {
+    const order = await ordersRepository.getById(orderId);
+    if (!order || order.userId !== userId) {
+      throw new NotFoundError("Due order not found");
+    }
+    if (order.status === "PAID") {
+      throw new ConflictError("This fee has already been paid");
+    }
+    if (order.status !== "PENDING" || !order.isPayLater || Number(order.totalPaise) <= 0) {
+      throw new ValidationError("This order is not eligible for Pay Now settlement");
+    }
+
+    const user = await usersRepository.getById(userId);
+    const customerName = order.customerName || user?.name || "Student";
+    const customerEmail = order.customerEmail || (user as any)?.email || "student@unisole.org";
+    const customerPhone = order.customerPhone || user?.phone || "";
+    const orderNumber = order.orderNumber || `ORD-${order.id}`;
+
+    let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
+    try {
+      const rzpOrder = await razorpayService.createOrder({
+        amountPaise: Number(order.totalPaise),
+        currency: order.currency || "INR",
+        receipt: `${orderNumber}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+        notes: {
+          orderId: order.id,
+          orderNumber,
+          userId,
+          customerPhone,
+          isPayLaterSettlement: "true",
+        },
+      });
+      razorpayOrderId = rzpOrder.id;
+    } catch (rzpErr: any) {
+      console.error("[OrdersService] Razorpay due order creation failed:", rzpErr);
+      throw new ValidationError(
+        `Payment gateway error: ${rzpErr.message || "Failed to initialize payment with Razorpay"}`
+      );
+    }
+
+    await db
+      .update(orders)
+      .set({ razorpayOrderId, updatedAt: new Date().toISOString() })
+      .where(eq(orders.id, order.id));
+
+    const firstItem = order.items?.[0];
+    await paymentsRepository.create({
+      userId,
+      orderId: order.id,
+      itemType: firstItem?.itemType,
+      itemId: firstItem?.itemId,
+      pathwayId: firstItem?.itemType === "PATHWAY" ? firstItem.itemId : undefined,
+      amountPaise: Number(order.totalPaise),
+      currency: order.currency || "INR",
+      status: "CREATED",
+      provider: "RAZORPAY",
+      providerOrderId: razorpayOrderId,
+    });
+
+    return {
+      order: { ...order, razorpayOrderId },
+      checkout: {
+        orderId: order.id,
+        orderNumber,
+        razorpayOrderId,
+        amountPaise: Number(order.totalPaise),
+        currency: order.currency || "INR",
+        customerName,
+        customerEmail,
+        customerPhone,
+        keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY || "",
+      },
     };
   },
 };

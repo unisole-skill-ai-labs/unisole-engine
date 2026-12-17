@@ -1,6 +1,6 @@
 import { eq, and, desc, sql, or } from "drizzle-orm";
 import { db } from "../db";
-import { enrollments, Enrollment, NewEnrollment, users } from "../db/schema";
+import { enrollments, Enrollment, NewEnrollment, users, orders } from "../db/schema";
 
 export const enrollmentsRepository = {
   async list(): Promise<Enrollment[]> {
@@ -31,9 +31,19 @@ export const enrollmentsRepository = {
           collegeName: users.collegeName,
           branch: users.branch,
         },
+        order: {
+          id: orders.id,
+          orderNumber: orders.orderNumber,
+          status: orders.status,
+          isPayLater: orders.isPayLater,
+          dueDate: orders.dueDate,
+          totalPaise: orders.totalPaise,
+          paidAt: orders.paidAt,
+        },
       })
       .from(enrollments)
       .leftJoin(users, eq(enrollments.userId, users.id))
+      .leftJoin(orders, eq(enrollments.orderId, orders.id))
       .where(whereClause)
       .orderBy(desc(enrollments.createdAt))
       .limit(limit)
