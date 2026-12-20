@@ -1,12 +1,12 @@
 import { Router } from "express";
 import { ordersController } from "../controllers/orders.controller";
 import { paymentsController } from "../controllers/payments.controller";
-import { validateBody } from "../middleware/validate";
+import { blockDuringImpersonation, optionalAuthMiddleware } from "../middleware/auth";
 
 export const paymentsRouter: Router = Router();
 
 // Universal order checkout (compatible with both legacy and new multi-item formats)
-paymentsRouter.post("/create-order", ordersController.createCheckout);
+paymentsRouter.post("/create-order", optionalAuthMiddleware, blockDuringImpersonation("Payment"), ordersController.createCheckout);
 
 // Razorpay payment verification and auto-enrollment fulfillment
 paymentsRouter.post(

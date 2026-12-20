@@ -41,6 +41,14 @@ export const authController = {
 
   me: asyncHandler(async (req: CustomRequest, res: Response) => {
     const user = await authService.me(req.user!.id);
+    if (req.user?.isImpersonation || req.user?.act) {
+      res.json({
+        ...user,
+        isImpersonation: true,
+        act: req.user.act || null,
+      });
+      return;
+    }
     res.json(user);
   }),
 
@@ -89,6 +97,17 @@ export const authController = {
 
   changePassword: asyncHandler(async (req: CustomRequest, res: Response) => {
     const result = await authService.changePassword(req.user!.id, req.body, getClientIp(req));
+    res.status(200).json(result);
+  }),
+
+  impersonate: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const targetUserId = String(req.body?.userId || req.params?.userId || "").trim();
+    const result = await authService.impersonateUser(req.user!, targetUserId, getClientIp(req));
+    res.status(200).json(result);
+  }),
+
+  stopImpersonation: asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await authService.stopImpersonation(req.user!, getClientIp(req));
     res.status(200).json(result);
   }),
 };
