@@ -908,4 +908,122 @@ export const authService = {
       mustChangePassword: false,
     };
   },
+
+  async impersonateUser(
+    actor: {
+      id: string;
+      role: string;
+      name?: string | null;
+      isImpersonation?: boolean;
+      act?: { sub: string; role: string; name?: string | null };
+    },
+    targetUserId: string,
+    ip?: string
+  ) {
+    if (actor.isImpersonation || actor.act) {
+      throw new ForbiddenError("Cannot impersonate another user while already impersonating.");
+    }
+
+    const actorRole = String(actor.role || "").toUpperCase();
+    if (actorRole !== "SUPER_ADMIN" && actorRole !== "ADMIN") {
+      throw new ForbiddenError("Forbidden: Only admins can impersonate learners.");
+    }
+
+    const cleanTargetId = String(targetUserId || "").trim();
+    if (!cleanTargetId) {
+      throw new ValidationError("Target userId is required.");
+    }
+
+    const target = await usersRepository.getById(cleanTargetId);
+    if (!target || target.isActive === false) {
+      throw new NotFoundError("Target user not found or inactive.");
+    }
+
+    if (target.id === actor.id) {
+      throw new ValidationError("You cannot impersonate your own account.");
+    }
+
+    const targetRole = String(target.role || "").toUpperCase();
+    const targetSecondaryRoles: string[] = Array.isArray((target.metadata as any)?.roles)
+      ? (target.metadata as any).roles.map((r: any) => String(r || "").toUpperCase())
+      : [];
+    const allTargetRoles = [targetRole, ...targetSecondaryRoles];
+
+    if (allTargetRoles.includes("SUPER_ADMIN")) {
+      throw new ForbiddenError("Cannot impersonate a SUPER_ADMIN account.");
+    }
+    if (actorRole === "ADMIN" && allTargetRoles.includes("ADMIN")) {
+      throw new ForbiddenError("ADMIN cannot impersonate another ADMIN account.");
+    }
+
+    const actClaim = {
+      sub: actor.id,
+      role: actorRole,
+      name: actor.name || null,
+    };
+
+    const payload = {
+      sub: target.id,
+      id: target.id,
+      phone: target.phone,
+      username: target.username || null,
+      role: target.role,
+      roles: targetSecondaryRoles,
+      metadata: target.metadata || null,
+      name: target.name,
+      collegeName: target.collegeName,
+      branch: target.branch,
+      designation: target.designation || null,
+      departmentId: target.departmentId || null,
+      permissions: [] as string[],
+      isImpersonation: true,
+      act: actClaim,
+    };
+
+    // Industry standard: short-lived access token only, NO refresh token issued
+    const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: "60m" });
+
+    await logAuthAudit({
+      actorUserId: actor.id,
+      targetUserId: target.id,
+      action: "IMPERSONATE_START",
+      ip,
+    });
+
+    const { password: _p, ...safeTarget } = target;
+    return {
+      token: accessToken,
+      accessToken,
+      expiresIn: 3600,
+      isImpersonation: true,
+      act: actClaim,
+      user: {
+        ...safeTarget,
+        isImpersonation: true,
+        act: actClaim,
+      },
+    };
+  },
+
+  async stopImpersonation(
+    currentUser: {
+      id: string;
+      isImpersonation?: boolean;
+      act?: { sub: string; role: string; name?: string | null };
+    },
+    ip?: string
+  ) {
+    if (!currentUser.isImpersonation && !currentUser.act) {
+      return { success: true, wasImpersonating: false };
+    }
+
+    await logAuthAudit({
+      actorUserId: currentUser.act?.sub || currentUser.id,
+      targetUserId: currentUser.id,
+      action: "IMPERSONATE_END",
+      ip,
+    });
+
+    return { success: true, wasImpersonating: true };
+  },
 };

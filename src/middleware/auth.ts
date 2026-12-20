@@ -2,9 +2,16 @@ import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { pool } from "../db";
 
+export interface ImpersonationActor {
+  sub: string;
+  role: string;
+  name?: string | null;
+}
+
 export interface CustomRequest extends Request {
   user?: {
     id: string;
+    sub?: string;
     phone: string;
     role: string;
     name?: string;
@@ -12,6 +19,8 @@ export interface CustomRequest extends Request {
     designation?: string | null;
     departmentId?: string | null;
     permissions?: string[];
+    isImpersonation?: boolean;
+    act?: ImpersonationActor;
   };
 }
 
@@ -34,6 +43,7 @@ export async function authMiddleware(
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as {
       id: string;
+      sub?: string;
       phone: string;
       role: string;
       scope?: string;
@@ -45,6 +55,8 @@ export async function authMiddleware(
       designation?: string | null;
       departmentId?: string | null;
       permissions?: string[];
+      isImpersonation?: boolean;
+      act?: ImpersonationActor;
     };
     if (decoded.scope === "video:upload" || decoded.scope === "video:play") {
       res.status(401).json({ error: "Unauthorized: Scoped video token cannot access general API" });
@@ -157,6 +169,19 @@ export function requirePermission(permission: string) {
       return;
     }
     res.status(403).json({ error: `Forbidden: Missing required permission (${permission})` });
+  };
+}
+
+export function blockDuringImpersonation(actionLabel = "This action") {
+  return (req: CustomRequest, res: Response, next: NextFunction): void => {
+    if (req.user?.isImpersonation || req.user?.act) {
+      res.status(403).json({
+        error: `${actionLabel} is disabled during impersonation.`,
+        code: "IMPERSONATION_ACTION_BLOCKED",
+      });
+      return;
+    }
+    next();
   };
 }
 
