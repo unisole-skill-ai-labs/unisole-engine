@@ -1,6 +1,11 @@
 import { eq, and, desc, sql, or } from "drizzle-orm";
 import { db } from "../db";
 import { enrollments, Enrollment, NewEnrollment, users, orders } from "../db/schema";
+import {
+  MANDATORY_PYTHON_PATHWAY_ID,
+  grantMandatoryPythonIfEligible,
+  isBcaInternshipPathway,
+} from "../services/mandatory-python.service";
 
 export const enrollmentsRepository = {
   async list(): Promise<Enrollment[]> {
@@ -106,7 +111,27 @@ export const enrollmentsRepository = {
       itemId: data.itemId || data.pathwayId || undefined,
     };
     const rows = await db.insert(enrollments).values(payload).returning();
-    return rows[0];
+    const created = rows[0];
+
+    // Auto-grant hidden Internship Mandatory Course for BCA ₹988 internship learners
+    const targetId = created?.pathwayId || created?.itemId || null;
+    if (
+      created &&
+      created.status === "ACTIVE" &&
+      targetId !== MANDATORY_PYTHON_PATHWAY_ID &&
+      isBcaInternshipPathway(targetId)
+    ) {
+      try {
+        await grantMandatoryPythonIfEligible(created.userId, targetId, {
+          orderId: created.orderId ?? null,
+          paymentId: created.paymentId ?? null,
+        });
+      } catch (err: any) {
+        console.warn("[MANDATORY-PYTHON] Auto-grant warning:", err?.message || err);
+      }
+    }
+
+    return created;
   },
 
   async update(id: string, data: Partial<Omit<NewEnrollment, "id">>): Promise<Enrollment | null> {

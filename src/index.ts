@@ -33,6 +33,10 @@ import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { courseModules, moduleLessons, lessons, modules } from "./db/schema";
 import { pathwaysService } from "./services/pathways.service";
+import {
+  ensureMandatoryPythonCourseSetup,
+  backfillBcaInternshipMandatoryPython,
+} from "./services/mandatory-python.service";
 import { pricingService } from "./services/pricing.service";
 import { enrollmentsService } from "./services/enrollments.service";
 import { logFileStorageStartupStatus } from "./services/file-storage.service";
@@ -151,6 +155,17 @@ async function bootstrap() {
       console.log(`[BOOTSTRAP] Drizzle synced ${prcResult.total} canonical offerings pricing to database.`);
     } catch (syncErr: any) {
       console.warn("[BOOTSTRAP] Warning during canonical pathways sync:", syncErr);
+    }
+
+    // 3b. Ensure hidden Internship Mandatory Course (shared mod_16) & backfill BCA ₹988 learners
+    try {
+      const mpySetup = await ensureMandatoryPythonCourseSetup();
+      const mpyBackfill = await backfillBcaInternshipMandatoryPython();
+      console.log(
+        `[BOOTSTRAP] Mandatory Python course ready (moduleLinked=${mpySetup.moduleLinked}). Eligible BCA interns=${mpyBackfill.eligibleUsers}, newly granted=${mpyBackfill.granted}.`
+      );
+    } catch (mpyErr: any) {
+      console.warn("[BOOTSTRAP] Warning setting up Mandatory Python course:", mpyErr?.message || mpyErr);
     }
 
     // 4. Purge legacy dummy modules & lessons so users manually author their courses

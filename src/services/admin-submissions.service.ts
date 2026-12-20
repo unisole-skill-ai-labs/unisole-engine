@@ -185,7 +185,7 @@ function buildActivityCatalogCte(
         SELECT cm2.course_id
         FROM course_modules cm2
         WHERE cm2.module_id = ml.module_id
-        ORDER BY cm2.position ASC
+        ORDER BY CASE WHEN cm2.course_id::text = 'cs-agentic' THEN 0 ELSE 1 END, cm2.position ASC
         LIMIT 1
       ) cm ON TRUE
       WHERE l.content ~* '"(type|contentType)"\\s*:\\s*"(quiz|mcq|assignment|project|subjective_test|coding_test|video_test)"'
@@ -781,8 +781,8 @@ export const adminSubmissionsService = {
       ? sql`(l.id IS NOT NULL OR ca.id IS NOT NULL)`
       : sql`(l.id IS NOT NULL)`;
     const courseJoinExpr = hasCa
-      ? sql`COALESCE(cm.course_id::text, ca.course_id::text, u.s_course_id)`
-      : sql`COALESCE(cm.course_id::text, u.s_course_id)`;
+      ? sql`COALESCE(NULLIF(u.s_course_id, ''), cm.course_id::text, ca.course_id::text)`
+      : sql`COALESCE(NULLIF(u.s_course_id, ''), cm.course_id::text)`;
     const courseCond =
       params.courseId && params.courseId !== "ALL"
         ? sql`AND (c.id::text = ${params.courseId} OR u.s_course_id = ${params.courseId})`
@@ -806,7 +806,12 @@ export const adminSubmissionsService = {
       WITH unified AS (
         SELECT
           COALESCE(NULLIF(s.lesson_id, ''), NULLIF(s.assignment_id, ''))::text AS aid,
-          NULLIF(s.pathway_id, '')::text AS s_course_id,
+          (
+            CASE
+              WHEN NULLIF(s.pathway_id, '') = 'pwy_int_mandatory_python' THEN 'crs_int_mandatory_python'
+              ELSE NULLIF(s.pathway_id, '')
+            END
+          )::text AS s_course_id,
           (UPPER(COALESCE(s.status::text, 'PENDING')) NOT IN ('GRADED', 'REVIEWED')) AS is_pending,
           COALESCE(NULLIF(s.created_at::text, '')::timestamptz, NOW()) AS submitted_at
         FROM submissions s
@@ -821,7 +826,24 @@ export const adminSubmissionsService = {
 
         SELECT
           asub.assignment_id::text AS aid,
-          NULL::text AS s_course_id,
+          (
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM enrollments e_mpy
+                WHERE e_mpy.user_id::text = asub.student_id::text
+                  AND e_mpy.status = 'ACTIVE'
+                  AND COALESCE(e_mpy.pathway_id, e_mpy.item_id) = 'pwy_int_mandatory_python'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM enrollments e_cs
+                WHERE e_cs.user_id::text = asub.student_id::text
+                  AND e_cs.status = 'ACTIVE'
+                  AND COALESCE(e_cs.pathway_id, e_cs.item_id) = 'cs-agentic'
+              )
+              THEN 'crs_int_mandatory_python'
+              ELSE NULL
+            END
+          )::text AS s_course_id,
           (COALESCE(asub.review_status::text, 'NOT_REVIEWED') = 'NOT_REVIEWED') AS is_pending,
           COALESCE(asub.updated_at, asub.created_at, NOW())::timestamptz AS submitted_at
         FROM lesson_assignment_submissions asub
@@ -833,7 +855,7 @@ export const adminSubmissionsService = {
         SELECT
           u.aid AS assignment_id,
           ${titleExpr} AS title,
-          COALESCE(c.id::text, u.s_course_id, '')::text AS course_id,
+          COALESCE(NULLIF(u.s_course_id, ''), c.id::text, '')::text AS course_id,
           COALESCE(c.title, '')::text AS course_title,
           COALESCE(m.title, '')::text AS module_title,
           COUNT(*)::int AS total_submissions,
@@ -849,13 +871,17 @@ export const adminSubmissionsService = {
         ) ml ON TRUE
         LEFT JOIN modules m ON m.id::text = ml.module_id::text
         LEFT JOIN LATERAL (
-          SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
+          SELECT cm.course_id
+          FROM course_modules cm
+          WHERE cm.module_id::text = m.id::text
+          ORDER BY CASE WHEN cm.course_id::text = 'cs-agentic' THEN 0 ELSE 1 END, cm.position ASC
+          LIMIT 1
         ) cm ON TRUE
         LEFT JOIN courses c ON c.id::text = ${courseJoinExpr}
         WHERE ${linkedCond}
           ${courseCond}
           ${searchCond}
-        GROUP BY u.aid, ${titleExpr}, COALESCE(c.id::text, u.s_course_id, ''), COALESCE(c.title, ''), COALESCE(m.title, '')
+        GROUP BY u.aid, ${titleExpr}, COALESCE(NULLIF(u.s_course_id, ''), c.id::text, ''), COALESCE(c.title, ''), COALESCE(m.title, '')
         ${havingCond}
       ),
       counted AS (
@@ -955,7 +981,11 @@ export const adminSubmissionsService = {
       ) ml ON TRUE
       LEFT JOIN modules m ON m.id::text = ml.module_id::text
       LEFT JOIN LATERAL (
-        SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
+        SELECT cm.course_id
+        FROM course_modules cm
+        WHERE cm.module_id::text = m.id::text
+        ORDER BY CASE WHEN cm.course_id::text = 'cs-agentic' THEN 0 ELSE 1 END, cm.position ASC
+        LIMIT 1
       ) cm ON TRUE
       LEFT JOIN courses c ON c.id::text = ${metaCourseJoin}
       LIMIT 1
@@ -1124,7 +1154,11 @@ export const adminSubmissionsService = {
       ) ml ON TRUE
       LEFT JOIN modules m ON m.id::text = ml.module_id::text
       LEFT JOIN LATERAL (
-        SELECT cm.course_id FROM course_modules cm WHERE cm.module_id::text = m.id::text LIMIT 1
+        SELECT cm.course_id
+        FROM course_modules cm
+        WHERE cm.module_id::text = m.id::text
+        ORDER BY CASE WHEN cm.course_id::text = 'cs-agentic' THEN 0 ELSE 1 END, cm.position ASC
+        LIMIT 1
       ) cm ON TRUE
       LIMIT 1
     `);
