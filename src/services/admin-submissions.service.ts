@@ -808,7 +808,8 @@ export const adminSubmissionsService = {
           COALESCE(NULLIF(s.lesson_id, ''), NULLIF(s.assignment_id, ''))::text AS aid,
           (
             CASE
-              WHEN NULLIF(s.pathway_id, '') = 'pwy_int_mandatory_python' THEN 'crs_int_mandatory_python'
+              WHEN LOWER(COALESCE(s.pathway_id, '')) LIKE 'pwy_int_bca_%'
+                THEN REPLACE(s.pathway_id, 'pwy_', 'crs_')
               ELSE NULLIF(s.pathway_id, '')
             END
           )::text AS s_course_id,
@@ -828,19 +829,21 @@ export const adminSubmissionsService = {
           asub.assignment_id::text AS aid,
           (
             CASE
-              WHEN EXISTS (
-                SELECT 1 FROM enrollments e_mpy
-                WHERE e_mpy.user_id::text = asub.student_id::text
-                  AND e_mpy.status = 'ACTIVE'
-                  AND COALESCE(e_mpy.pathway_id, e_mpy.item_id) = 'pwy_int_mandatory_python'
-              )
-              AND NOT EXISTS (
+              WHEN NOT EXISTS (
                 SELECT 1 FROM enrollments e_cs
                 WHERE e_cs.user_id::text = asub.student_id::text
                   AND e_cs.status = 'ACTIVE'
                   AND COALESCE(e_cs.pathway_id, e_cs.item_id) = 'cs-agentic'
               )
-              THEN 'crs_int_mandatory_python'
+              THEN (
+                SELECT REPLACE(COALESCE(e_bca.pathway_id, e_bca.item_id), 'pwy_', 'crs_')
+                FROM enrollments e_bca
+                WHERE e_bca.user_id::text = asub.student_id::text
+                  AND e_bca.status = 'ACTIVE'
+                  AND LOWER(COALESCE(e_bca.pathway_id, e_bca.item_id, '')) LIKE 'pwy_int_bca_%'
+                ORDER BY e_bca.enrolled_at ASC
+                LIMIT 1
+              )
               ELSE NULL
             END
           )::text AS s_course_id,
