@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { authController } from "../controllers/auth.controller";
-import { authMiddleware } from "../middleware/auth";
+import { authMiddleware, blockDuringImpersonation, requireRole } from "../middleware/auth";
 import { validateBody } from "../middleware/validate";
 import { createRateLimiter, getClientIp } from "../middleware/rate-limiter";
 
@@ -144,6 +144,7 @@ authRouter.get("/me", authMiddleware, authController.me);
 authRouter.post(
   "/sso/create",
   authMiddleware,
+  blockDuringImpersonation("SSO handoff"),
   ssoCreateLimiter,
   authController.createSsoCode
 );
@@ -168,8 +169,25 @@ authRouter.post(
 authRouter.post(
   "/change-password",
   authMiddleware,
+  blockDuringImpersonation("Password change"),
   validateBody({ required: ["newPassword"] }),
   authController.changePassword
+);
+
+// Admin Masquerade / Impersonation (RFC 8693 `act` claim, short-lived, audit-logged)
+authRouter.post(
+  "/impersonate",
+  authMiddleware,
+  blockDuringImpersonation("Nested impersonation"),
+  requireRole(["ADMIN", "SUPER_ADMIN"]),
+  validateBody({ required: ["userId"] }),
+  authController.impersonate
+);
+
+authRouter.post(
+  "/impersonate/stop",
+  authMiddleware,
+  authController.stopImpersonation
 );
 
 // Simulated External Delivery Gateway (Plug & Play test route)
