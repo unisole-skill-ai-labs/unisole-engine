@@ -71,16 +71,59 @@ export async function ensureBcaPythonModuleSetup(): Promise<{
     );
     if ((courseCheck.rowCount ?? 0) === 0) continue;
 
-    await pool.query(
-      `
-      INSERT INTO "public"."course_modules" ("course_id", "module_id", "position", "created_at")
-      VALUES ($1, $2, 0, NOW())
-      ON CONFLICT ("course_id", "module_id") DO UPDATE SET
-        "position" = 0
-      `,
+    // Check if mod_16 is already linked at position 1 (idempotent fast path)
+    const alreadyPos1 = await pool.query(
+      `SELECT position FROM "public"."course_modules" WHERE "course_id" = $1 AND "module_id" = $2 LIMIT 1`,
       [courseId, SHARED_PYTHON_MODULE_ID]
     );
-    linkedCourses.push(courseId);
+    if ((alreadyPos1.rowCount ?? 0) > 0 && Number(alreadyPos1.rows[0].position) === 1) {
+      linkedCourses.push(courseId);
+      continue;
+    }
+
+    // Shift existing modules atomically to avoid violating both:
+    // - chk_course_modules_position (position >= 1)
+    // - uq_course_modules_position (unique course_id, position)
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `DELETE FROM "public"."course_modules" WHERE "course_id" = $1 AND "module_id" = $2`,
+        [courseId, SHARED_PYTHON_MODULE_ID]
+      );
+      await client.query(
+        `UPDATE "public"."course_modules" SET "position" = "position" + 1000 WHERE "course_id" = $1`,
+        [courseId]
+      );
+      await client.query(
+        `
+        WITH ranked AS (
+          SELECT "module_id", ROW_NUMBER() OVER (ORDER BY "position" ASC, "created_at" ASC) + 1 AS new_pos
+          FROM "public"."course_modules"
+          WHERE "course_id" = $1
+        )
+        UPDATE "public"."course_modules" cm
+        SET "position" = r.new_pos
+        FROM ranked r
+        WHERE cm."course_id" = $1 AND cm."module_id" = r."module_id"
+        `,
+        [courseId]
+      );
+      await client.query(
+        `
+        INSERT INTO "public"."course_modules" ("course_id", "module_id", "position", "created_at")
+        VALUES ($1, $2, 1, NOW())
+        `,
+        [courseId, SHARED_PYTHON_MODULE_ID]
+      );
+      await client.query("COMMIT");
+      linkedCourses.push(courseId);
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   return { legacyRemoved, linkedCourses };
