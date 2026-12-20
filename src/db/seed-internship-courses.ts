@@ -866,24 +866,28 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
         [def.pathwayId, def.courseId]
       );
 
-      // 4. Insert 6 Modules (120 hours total) & link to Course
-      for (let idx = 0; idx < def.modules.length; idx++) {
-        const mod = def.modules[idx];
-        const modId = `mod_${def.pathwayId.replace(/^pwy_/, "")}_m${idx + 1}`;
-        const modSlug = `${def.slug}-m${idx + 1}`;
-        await client.query(
-          `INSERT INTO public.modules (id, title, slug, description, status, is_active)
-           VALUES ($1, $2, $3, $4, 'PUBLISHED', true)
-           ON CONFLICT (id) DO NOTHING`,
-          [modId, mod.title, modSlug, mod.description]
-        );
-        await client.query(
-          `INSERT INTO public.course_modules (course_id, module_id, position)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (course_id, module_id) DO NOTHING`,
-          [def.courseId, modId, idx + 1]
-        );
-      }
+      // 4. Do NOT auto-seed empty placeholder modules (mod_int_*).
+      //    Clean up any previously seeded empty mod_int_* modules that have 0 lessons attached.
+      await client.query(
+        `DELETE FROM public.course_modules cm
+         USING public.modules m
+         WHERE m.id = cm.module_id
+           AND cm.course_id = $1
+           AND m.id LIKE 'mod_int_%'
+           AND NOT EXISTS (
+             SELECT 1 FROM public.module_lessons ml WHERE ml.module_id = m.id
+           )`,
+        [def.courseId]
+      );
+      await client.query(
+        `DELETE FROM public.modules m
+         WHERE m.id LIKE 'mod_int_%'
+           AND m.id LIKE $1
+           AND NOT EXISTS (
+             SELECT 1 FROM public.module_lessons ml WHERE ml.module_id = m.id
+           )`,
+        [`mod_${def.pathwayId.replace(/^pwy_/, "")}_m%`]
+      );
 
       // 5. Insert Offerings Pricing (₹988 incl. 18% GST) if not already present,
       //    and ensure subject/eligibleStreamIds are synced for B.Sc. PCM seeded tracks.
