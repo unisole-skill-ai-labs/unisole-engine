@@ -21,7 +21,6 @@ import {
 } from "../../utils/multipart-upload";
 import { authController } from "../../controllers/auth.controller";
 import { lmsController } from "../../controllers/lms.controller";
-import { videoController } from "../../controllers/video.controller";
 import { mentorshipController } from "../../controllers/mentorship.controller";
 import { enrollmentsController } from "../../controllers/enrollments.controller";
 import { notificationsService } from "../../services/notifications.service";
@@ -55,7 +54,6 @@ const askAiLimiter = rateLimit({
 });
 
 // Signed HLS playlist delivery (authenticated via short-lived playJwt ?token= query param)
-lmsRouter.get("/lessons/:id/hls/*", videoController.getHlsPlaylist);
 
 // Protect all LMS routes with authentication
 lmsRouter.use(authMiddleware);
@@ -135,7 +133,6 @@ lmsRouter.get(
     result.stream.pipe(res);
   })
 );
-lmsRouter.post("/lessons/:id/video-access", videoController.getVideoAccess);
 
 lmsRouter.get(
   "/lessons/:id/study-aids",

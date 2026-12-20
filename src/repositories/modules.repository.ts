@@ -1,6 +1,5 @@
 import { eq, and, asc, sql } from "drizzle-orm";
 import { db } from "../db";
-import { getVideoStorageProvider } from "../services/video-storage.service";
 import {
   modules, Module, NewModule,
   moduleLessons, NewModuleLesson,
@@ -220,22 +219,9 @@ export const modulesRepository = {
             sql`DELETE FROM lesson_assignment_submissions WHERE assignment_id = ${lessonId}`
           );
         }
-        const deletedRows = await tx
-          .delete(lessons)
-          .where(eq(lessons.id, lessonId))
-          .returning({ videoHlsPath: lessons.videoHlsPath });
-        if (deletedRows[0]?.videoHlsPath) {
-          shouldDeleteVideoBlobs = true;
-        }
+        await tx.delete(lessons).where(eq(lessons.id, lessonId));
       }
     });
-
-    if (shouldDeleteVideoBlobs) {
-      // Best-effort Azure blob cleanup; any remaining prefixes can also be audited via /api/admin/videos/orphans
-      await getVideoStorageProvider()
-        .deletePrefix(`${lessonId}/`)
-        .catch(() => {});
-    }
   },
 
   async reorderLessons(moduleId: string, lessonIds: string[]): Promise<void> {

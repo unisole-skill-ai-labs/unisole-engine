@@ -4,7 +4,6 @@ import { lessonsController } from "../../controllers/lessons.controller";
 import { validateBody } from "../../middleware/validate";
 import { CustomRequest, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
-import { adminVideosRouter } from "./videos";
 import { adminLessonAiRouter, adminLessonTranscriptRouter } from "./ai-content";
 import {
   ATTACHMENT_MAX_BYTES,
@@ -36,7 +35,6 @@ const attachmentUploadLimiter = rateLimit({
   message: { error: "Too many attachment upload requests, please try again shortly." },
 });
 
-adminLessonsRouter.use("/:id/video", adminVideosRouter);
 adminLessonsRouter.use("/:id/transcript", adminLessonTranscriptRouter);
 adminLessonsRouter.use("/:id/ai", adminLessonAiRouter);
 
