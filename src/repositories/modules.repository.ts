@@ -1,4 +1,4 @@
-import { eq, and, asc, sql } from "drizzle-orm";
+import { eq, and, asc, gte, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   modules, Module, NewModule,
@@ -156,18 +156,32 @@ export const modulesRepository = {
         };
       }
 
-      const nextPosition = await getNextModuleLessonPositionTx(tx, data.moduleId);
+      let insertPosition: number;
+      if (typeof data.position === "number" && Number.isFinite(data.position) && data.position >= 1) {
+        insertPosition = Math.floor(data.position);
+        await tx
+          .update(moduleLessons)
+          .set({ position: sql`${moduleLessons.position} + 1` })
+          .where(
+            and(
+              eq(moduleLessons.moduleId, data.moduleId),
+              gte(moduleLessons.position, insertPosition)
+            )
+          );
+      } else {
+        insertPosition = await getNextModuleLessonPositionTx(tx, data.moduleId);
+      }
 
       await tx.insert(moduleLessons).values({
         moduleId: data.moduleId,
         lessonId: data.lessonId,
-        position: nextPosition,
+        position: insertPosition,
       });
 
       return {
         moduleId: data.moduleId,
         lessonId: data.lessonId,
-        position: nextPosition,
+        position: insertPosition,
         alreadyAttached: false,
       };
     });
