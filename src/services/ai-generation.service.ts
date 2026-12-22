@@ -696,6 +696,50 @@ export const aiGenerationService = {
       .where(and(...conditions))
       .orderBy(desc(lessonAiGenerations.createdAt));
 
+    // Self-heal stale PUBLISHED state if the published quiz/assignment was deleted or detached from its module
+    const pubIds = rows
+      .filter(
+        (r) =>
+          (r.generationType === "QUIZ" || r.generationType === "ASSIGNMENT") &&
+          r.status === "PUBLISHED" &&
+          Boolean(r.publishedLessonId)
+      )
+      .map((r) => String(r.publishedLessonId));
+
+    if (pubIds.length > 0) {
+      const attachedRows = await db
+        .select({ lessonId: moduleLessons.lessonId })
+        .from(moduleLessons)
+        .innerJoin(lessons, eq(lessons.id, moduleLessons.lessonId))
+        .where(inArray(moduleLessons.lessonId, pubIds));
+      const aliveSet = new Set(attachedRows.map((a) => a.lessonId));
+      const staleGenIds = rows
+        .filter((r) => r.publishedLessonId && pubIds.includes(r.publishedLessonId) && !aliveSet.has(r.publishedLessonId))
+        .map((r) => r.id);
+
+      if (staleGenIds.length > 0) {
+        const now = new Date().toISOString();
+        await db
+          .update(lessonAiGenerations)
+          .set({
+            status: "DRAFT",
+            publishedLessonId: null,
+            publishedBy: null,
+            publishedAt: null,
+            updatedAt: now,
+          })
+          .where(inArray(lessonAiGenerations.id, staleGenIds));
+        for (const r of rows) {
+          if (staleGenIds.includes(r.id)) {
+            r.status = "DRAFT";
+            r.publishedLessonId = null;
+            r.publishedBy = null;
+            r.publishedAt = null;
+          }
+        }
+      }
+    }
+
     return rows.map(toDto);
   },
 
@@ -906,9 +950,29 @@ export const aiGenerationService = {
       generation.status === "PUBLISHED" &&
       generation.publishedLessonId
     ) {
-      throw new ValidationError(
-        `This ${genType === "QUIZ" ? "quiz" : "assignment"} is already published.`
-      );
+      const [stillAttached] = await db
+        .select({ lessonId: moduleLessons.lessonId })
+        .from(moduleLessons)
+        .innerJoin(lessons, eq(lessons.id, moduleLessons.lessonId))
+        .where(eq(moduleLessons.lessonId, generation.publishedLessonId))
+        .limit(1);
+
+      if (stillAttached) {
+        throw new ValidationError(
+          `This ${genType === "QUIZ" ? "quiz" : "assignment"} is already published.`
+        );
+      }
+
+      // Published lesson was deleted/detached from the module — reset stale state and allow re-publish
+      await db
+        .update(lessonAiGenerations)
+        .set({
+          status: "DRAFT",
+          publishedLessonId: null,
+          publishedBy: null,
+          publishedAt: null,
+        })
+        .where(eq(lessonAiGenerations.id, generation.id));
     }
 
     const effectiveData = generation.editedJson || generation.outputJson;
