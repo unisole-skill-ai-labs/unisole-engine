@@ -982,13 +982,30 @@ export const aiGenerationService = {
     }
 
     const [lectureLesson] = await db
-      .select({ id: lessons.id, title: lessons.title, slug: lessons.slug })
+      .select({ id: lessons.id, title: lessons.title, slug: lessons.slug, content: lessons.content })
       .from(lessons)
       .where(eq(lessons.id, generation.lessonId))
       .limit(1);
 
     if (!lectureLesson) {
       throw new NotFoundError("Source lecture lesson not found");
+    }
+
+    let inheritedFolderId: string | undefined;
+    try {
+      const parsedLectureContent =
+        typeof lectureLesson.content === "string"
+          ? JSON.parse(lectureLesson.content)
+          : lectureLesson.content;
+      if (
+        parsedLectureContent &&
+        typeof parsedLectureContent.folderId === "string" &&
+        parsedLectureContent.folderId.trim()
+      ) {
+        inheritedFolderId = parsedLectureContent.folderId.trim();
+      }
+    } catch {
+      // ignore non-JSON content
     }
 
     const [moduleAttachment] = await db
@@ -1011,6 +1028,7 @@ export const aiGenerationService = {
       aiGenerated: true,
       sourceLessonId: generation.lessonId,
       sourceGenerationId: generation.id,
+      ...(inheritedFolderId ? { folderId: inheritedFolderId } : {}),
       quiz: {
         passingScorePercent: parsed.data.passingScorePercent,
         questions: selectedQuestions.map((q) => ({
@@ -1077,13 +1095,30 @@ export const aiGenerationService = {
     }
 
     const [lectureLesson] = await db
-      .select({ id: lessons.id, title: lessons.title, slug: lessons.slug })
+      .select({ id: lessons.id, title: lessons.title, slug: lessons.slug, content: lessons.content })
       .from(lessons)
       .where(eq(lessons.id, generation.lessonId))
       .limit(1);
 
     if (!lectureLesson) {
       throw new NotFoundError("Source lecture lesson not found");
+    }
+
+    let inheritedFolderId: string | undefined;
+    try {
+      const parsedLectureContent =
+        typeof lectureLesson.content === "string"
+          ? JSON.parse(lectureLesson.content)
+          : lectureLesson.content;
+      if (
+        parsedLectureContent &&
+        typeof parsedLectureContent.folderId === "string" &&
+        parsedLectureContent.folderId.trim()
+      ) {
+        inheritedFolderId = parsedLectureContent.folderId.trim();
+      }
+    } catch {
+      // ignore non-JSON content
     }
 
     const [lectureModule] = await db
@@ -1111,6 +1146,9 @@ export const aiGenerationService = {
       sourceLessonId: generation.lessonId,
       sourceGenerationId: generation.id,
       allowStudentDownload: parsed.data.allowStudentDownload,
+      ...(inheritedFolderId && (!targetModuleId || targetModuleId === lectureModule?.moduleId)
+        ? { folderId: inheritedFolderId }
+        : {}),
       assignment: data,
     };
 
