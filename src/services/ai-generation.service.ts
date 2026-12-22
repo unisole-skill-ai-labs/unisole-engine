@@ -901,6 +901,16 @@ export const aiGenerationService = {
     }
 
     const genType = generation.generationType as AiGenerationType;
+    if (
+      (genType === "QUIZ" || genType === "ASSIGNMENT") &&
+      generation.status === "PUBLISHED" &&
+      generation.publishedLessonId
+    ) {
+      throw new ValidationError(
+        `This ${genType === "QUIZ" ? "quiz" : "assignment"} is already published.`
+      );
+    }
+
     const effectiveData = generation.editedJson || generation.outputJson;
     if (!effectiveData) {
       throw new ValidationError("Generation has no content to publish");
