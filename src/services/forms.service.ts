@@ -76,7 +76,7 @@ export const formsService = {
       if (!dto.collegeName?.trim()) throw new ValidationError("Institution/College name is required");
     } else {
       for (const q of questions) {
-        if (!q?.required) continue;
+        if (!q?.required || q?.type === "section") continue;
         const val = answers[q.id];
         const isEmpty =
           val === undefined ||
@@ -432,13 +432,13 @@ export const formsService = {
     const items = result.items;
 
     const schemaQuestions = Array.isArray((form.schema as any)?.questions)
-      ? ((form.schema as any).questions as Array<{ id: string; title?: string; label?: string }>)
+      ? ((form.schema as any).questions as Array<{ id: string; title?: string; label?: string; type?: string }>)
       : [];
 
     const questionLabelMap = new Map<string, string>();
     const orderedKeys: string[] = [];
     for (const q of schemaQuestions) {
-      if (q?.id) {
+      if (q?.id && q?.type !== "section") {
         questionLabelMap.set(q.id, q.title || q.label || q.id);
         orderedKeys.push(q.id);
       }
