@@ -17,6 +17,7 @@ import {
   jsonb,
   smallint,
   uuid,
+  numeric,
 } from "drizzle-orm/pg-core";
 import { sql, InferSelectModel, InferInsertModel } from "drizzle-orm";
 
@@ -2866,6 +2867,83 @@ export const assignmentDoubts = pgTable(
       foreignColumns: [users.id],
       name: "fk_assignment_doubts_user",
     }).onDelete("cascade"),
+  ]
+);
+
+// ============================================================
+// HPU NEP 2025 INTERNSHIP REPORTS & MARKS (50 Report + 50 Viva)
+// ============================================================
+
+export type InternshipReportStatus = "DRAFT" | "SUBMITTED" | "NEEDS_REVISION" | "APPROVED";
+
+export const internshipReports = pgTable(
+  "internship_reports",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    batchId: varchar("batch_id", { length: 50 }),
+    reportTitle: varchar("report_title", { length: 250 }),
+    workProfile: text("work_profile"),
+    learningSummary: text("learning_summary"),
+    challengesFaced: text("challenges_faced"),
+    draftFileUrl: varchar("draft_file_url", { length: 1000 }),
+    status: varchar({ length: 24 }).default("DRAFT").notNull(),
+    reportMarks: numeric("report_marks", { precision: 5, scale: 2 }),
+    vivaMarks: numeric("viva_marks", { precision: 5, scale: 2 }),
+    externalMentorMarks: numeric("external_mentor_marks", { precision: 5, scale: 2 }),
+    totalMarks: numeric("total_marks", { precision: 5, scale: 2 }),
+    reviewerNote: text("reviewer_note"),
+    evaluatedBy: varchar("evaluated_by", { length: 50 }),
+    evaluatedAt: timestamp("evaluated_at", { withTimezone: true, mode: "string" }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_internship_reports_user_pathway").on(table.userId, table.pathwayId),
+    index("idx_internship_reports_status").on(table.status),
+    index("idx_internship_reports_pathway").on(table.pathwayId),
+    index("idx_internship_reports_batch").on(table.batchId),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_reports_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_reports_pathway",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.evaluatedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_reports_evaluated_by",
+    }).onDelete("set null"),
+    check(
+      "chk_internship_reports_status",
+      sql`status IN ('DRAFT', 'SUBMITTED', 'NEEDS_REVISION', 'APPROVED')`
+    ),
+    check(
+      "chk_internship_reports_report_marks",
+      sql`report_marks IS NULL OR (report_marks >= 0 AND report_marks <= 50)`
+    ),
+    check(
+      "chk_internship_reports_viva_marks",
+      sql`viva_marks IS NULL OR (viva_marks >= 0 AND viva_marks <= 50)`
+    ),
+    check(
+      "chk_internship_reports_external_marks",
+      sql`external_mentor_marks IS NULL OR (external_mentor_marks >= 0 AND external_mentor_marks <= 100)`
+    ),
+    check(
+      "chk_internship_reports_total_marks",
+      sql`total_marks IS NULL OR (total_marks >= 0 AND total_marks <= 100)`
+    ),
   ]
 );
 
