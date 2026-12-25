@@ -485,12 +485,16 @@ export const batchesService = {
     batchId?: string;
     search?: string;
     pathwayId?: string;
+    college?: string;
+    program?: string;
     limit?: number;
   }): Promise<{ students: UnassignedStudentCandidate[] }> {
     const batchId = filters.batchId?.trim() || null;
     const search = filters.search?.trim() ? `%${filters.search.trim()}%` : null;
     const pathwayId = filters.pathwayId?.trim() || null;
-    const limit = Math.min(Math.max(Number(filters.limit) || 50, 1), 200);
+    const college = filters.college?.trim() || null;
+    const program = filters.program?.trim() || null;
+    const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
     const res = await pool.query<UnassignedStudentCandidate>(
       `SELECT
@@ -510,17 +514,19 @@ export const batchesService = {
            SELECT 1 FROM public.internship_batch_members bm
            WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
          ))
-         AND ($2::varchar IS NULL OR ir.selected_pathway_id = $2::varchar)
-         AND ($3::text IS NULL OR
-           u.name ILIKE $3::text OR
-           u.phone ILIKE $3::text OR
-           u.email ILIKE $3::text OR
-           ir.college_name ILIKE $3::text OR
-           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $3::text
+         AND ($2::varchar IS NULL OR ir.selected_pathway_id = $2::varchar OR ir.selected_pathway_title = $2::varchar)
+         AND ($3::varchar IS NULL OR ir.college_id = $3::varchar OR ir.college_name = $3::varchar)
+         AND ($4::varchar IS NULL OR ir.program_name = $4::varchar)
+         AND ($5::text IS NULL OR
+           u.name ILIKE $5::text OR
+           u.phone ILIKE $5::text OR
+           u.email ILIKE $5::text OR
+           ir.college_name ILIKE $5::text OR
+           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $5::text
          )
        ORDER BY u.name ASC NULLS LAST, ir.created_at DESC
-       LIMIT $4`,
-      [batchId, pathwayId, search, limit]
+       LIMIT $6`,
+      [batchId, pathwayId, college, program, search, limit]
     );
 
     return { students: res.rows };

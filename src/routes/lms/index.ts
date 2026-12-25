@@ -512,6 +512,8 @@ lmsRouter.get(
       batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
       search: typeof req.query.search === "string" ? req.query.search : undefined,
       pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      college: typeof req.query.college === "string" ? req.query.college : undefined,
+      program: typeof req.query.program === "string" ? req.query.program : undefined,
       limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
     });
     res.json(data);
