@@ -17,6 +17,8 @@ import {
   jsonb,
   smallint,
   uuid,
+  date,
+  numeric,
 } from "drizzle-orm/pg-core";
 import { sql, InferSelectModel, InferInsertModel } from "drizzle-orm";
 
@@ -2833,6 +2835,69 @@ export type LeadSource =
   | "MANUAL_IMPORT"
   | "OTHER"
   | "SURVEY";
+
+export type LogbookStatus = "DRAFT" | "SUBMITTED" | "VERIFIED" | "NEEDS_REVISION";
+
+export const internshipLogbookEntries = pgTable(
+  "internship_logbook_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    batchId: varchar("batch_id", { length: 50 }),
+    weekNumber: smallint("week_number").notNull(),
+    entryDate: date("entry_date", { mode: "string" }).notNull(),
+    hoursCompleted: numeric("hours_completed", { precision: 5, scale: 2 }).notNull(),
+    summary: text("summary").notNull(),
+    proofUrl: text("proof_url"),
+    status: varchar("status", { length: 24 }).default("DRAFT").notNull(),
+    verifiedBy: varchar("verified_by", { length: 50 }),
+    verifiedAt: timestamp("verified_at", { withTimezone: true, mode: "string" }),
+    reviewerNote: text("reviewer_note"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_internship_logbook_user_pathway").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.pathwayId.asc().nullsLast(),
+      table.weekNumber.asc().nullsLast(),
+      table.entryDate.asc().nullsLast()
+    ),
+    index("idx_internship_logbook_status").using(
+      "btree",
+      table.status.asc().nullsLast(),
+      table.updatedAt.desc().nullsLast()
+    ),
+    index("idx_internship_logbook_batch").using("btree", table.batchId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_logbook_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_logbook_pathway",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.verifiedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_logbook_verified_by",
+    }).onDelete("set null"),
+    check("chk_internship_logbook_week", sql`week_number >= 1 AND week_number <= 52`),
+    check("chk_internship_logbook_hours", sql`hours_completed > 0 AND hours_completed <= 168`),
+    check(
+      "chk_internship_logbook_status",
+      sql`status IN ('DRAFT', 'SUBMITTED', 'VERIFIED', 'NEEDS_REVISION')`
+    ),
+  ]
+);
 
 export const assignmentDoubts = pgTable(
   "assignment_doubts",

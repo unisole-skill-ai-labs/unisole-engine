@@ -28,6 +28,7 @@ import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
+import { logbookService } from "../../services/logbook.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -483,6 +484,66 @@ lmsRouter.get(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const pathway = typeof req.query.pathway === "string" ? req.query.pathway : undefined;
     const data = await attendanceService.getStudentAttendance(req.user!.id, pathway);
+    res.json(data);
+  })
+);
+
+// NEP Digital Logbook (120 Hours)
+lmsRouter.get(
+  "/logbook",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await logbookService.listStudentEntries(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/review",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.listReviewEntries({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/logbook",
+  validateBody({ required: ["pathwayId", "weekNumber", "entryDate", "hoursCompleted", "summary"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.createEntry(req.user!.id, req.body);
+    res.status(201).json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/logbook/:id/verify",
+  canReviewSubmissions,
+  validateBody({ required: ["status"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.verifyEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/logbook/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.updateEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/logbook/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.deleteEntry(req.user!.id, req.params.id);
     res.json(data);
   })
 );
