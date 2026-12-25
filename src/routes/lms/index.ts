@@ -533,6 +533,15 @@ lmsRouter.patch(
 );
 
 lmsRouter.patch(
+  "/logbook/:id/admin",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.adminUpdateEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
   "/logbook/:id",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await logbookService.updateEntry(req.user!.id, req.params.id, req.body);

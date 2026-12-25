@@ -509,4 +509,137 @@ export const logbookService = {
     const { summary } = await this.listStudentEntries(entry.userId, entry.pathwayId);
     return { entry, summary };
   },
+
+  async adminUpdateEntry(
+    reviewerId: string,
+    entryId: string,
+    body: {
+      pathwayId?: unknown;
+      batchId?: unknown;
+      weekNumber?: unknown;
+      entryDate?: unknown;
+      hoursCompleted?: unknown;
+      summary?: unknown;
+      proofUrl?: unknown;
+      status?: unknown;
+      reviewerNote?: unknown;
+    }
+  ): Promise<{ entry: LogbookEntryRecord; summary: LogbookSummary }> {
+    const id = assertUuid(entryId);
+    const existingRes = await pool.query<RawLogbookRow>(
+      `SELECT ${ENTRY_SELECT_COLS}
+       FROM public.internship_logbook_entries e
+       WHERE e.id = $1`,
+      [id]
+    );
+    const existingRow = existingRes.rows[0];
+    if (!existingRow) {
+      throw new NotFoundError("Logbook entry not found.");
+    }
+
+    const pathwayId =
+      body.pathwayId !== undefined ? parseRequiredPathwayId(body.pathwayId) : existingRow.pathwayId;
+    const batchId =
+      body.batchId !== undefined ? parseOptionalId(body.batchId, "batchId") : existingRow.batchId;
+    const weekNumber =
+      body.weekNumber !== undefined ? parseWeekNumber(body.weekNumber) : existingRow.weekNumber;
+    const entryDate =
+      body.entryDate !== undefined ? parseEntryDate(body.entryDate) : existingRow.entryDate;
+    const hoursCompleted =
+      body.hoursCompleted !== undefined
+        ? parseHoursCompleted(body.hoursCompleted)
+        : Number(existingRow.hoursCompleted);
+    const summaryText =
+      body.summary !== undefined ? parseSummary(body.summary) : existingRow.summary;
+    const proofUrl =
+      body.proofUrl !== undefined ? parseProofUrl(body.proofUrl) : existingRow.proofUrl;
+
+    let status: LogbookStatus = existingRow.status as LogbookStatus;
+    if (body.status !== undefined && body.status !== null && body.status !== "") {
+      const upper = String(body.status).trim().toUpperCase() as LogbookStatus;
+      if (!VALID_STATUSES.has(upper)) {
+        throw new ValidationError(
+          "status must be one of DRAFT, SUBMITTED, VERIFIED, or NEEDS_REVISION."
+        );
+      }
+      status = upper;
+    }
+
+    let reviewerNote: string | null = existingRow.reviewerNote;
+    if (body.reviewerNote !== undefined) {
+      if (body.reviewerNote === null) {
+        reviewerNote = null;
+      } else if (typeof body.reviewerNote !== "string") {
+        throw new ValidationError("reviewerNote must be a string.");
+      } else {
+        const trimmed = body.reviewerNote.trim();
+        if (trimmed.length > 2000) {
+          throw new ValidationError("reviewerNote must be at most 2000 characters.");
+        }
+        reviewerNote = trimmed || null;
+      }
+    }
+
+    const verifiedBy =
+      status === "VERIFIED" || status === "NEEDS_REVISION" ? reviewerId : existingRow.verifiedBy;
+    const shouldSetVerifiedAt = status === "VERIFIED";
+    const hadVerifiedStatus = existingRow.status === "VERIFIED";
+
+    const updatedRes = await pool.query<RawLogbookRow>(
+      `UPDATE public.internship_logbook_entries
+       SET
+         pathway_id = $2,
+         batch_id = $3,
+         week_number = $4,
+         entry_date = $5::date,
+         hours_completed = $6::numeric,
+         summary = $7,
+         proof_url = $8,
+         status = $9,
+         verified_by = $10,
+         verified_at = CASE
+           WHEN $11::boolean AND $12::boolean THEN COALESCE(verified_at, NOW())
+           WHEN $11::boolean THEN NOW()
+           ELSE NULL
+         END,
+         reviewer_note = $13,
+         updated_at = NOW()
+       WHERE id = $1
+       RETURNING
+         id,
+         user_id AS "userId",
+         pathway_id AS "pathwayId",
+         batch_id AS "batchId",
+         week_number AS "weekNumber",
+         entry_date::text AS "entryDate",
+         hours_completed AS "hoursCompleted",
+         summary,
+         proof_url AS "proofUrl",
+         status,
+         verified_by AS "verifiedBy",
+         verified_at AS "verifiedAt",
+         reviewer_note AS "reviewerNote",
+         created_at AS "createdAt",
+         updated_at AS "updatedAt"`,
+      [
+        id,
+        pathwayId,
+        batchId,
+        weekNumber,
+        entryDate,
+        hoursCompleted,
+        summaryText,
+        proofUrl,
+        status,
+        verifiedBy,
+        shouldSetVerifiedAt,
+        hadVerifiedStatus,
+        reviewerNote,
+      ]
+    );
+
+    const entry = mapRow(updatedRes.rows[0]);
+    const { summary } = await this.listStudentEntries(entry.userId, entry.pathwayId);
+    return { entry, summary };
+  },
 };
