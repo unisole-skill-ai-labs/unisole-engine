@@ -160,7 +160,7 @@ export const collegePortalService = {
       };
     }
     const res = await pool.query<{ id: string; name: string }>(
-      `SELECT id, name FROM public.colleges ORDER BY name ASC LIMIT 200`
+      `SELECT id, name FROM public.colleges WHERE is_active = true ORDER BY name ASC LIMIT 200`
     );
     return { colleges: res.rows };
   },
