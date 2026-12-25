@@ -487,6 +487,7 @@ export const batchesService = {
     pathwayId?: string;
     college?: string;
     program?: string;
+    includeUnpaid?: boolean;
     limit?: number;
   }): Promise<{ students: UnassignedStudentCandidate[] }> {
     const batchId = filters.batchId?.trim() || null;
@@ -494,6 +495,7 @@ export const batchesService = {
     const pathwayId = filters.pathwayId?.trim() || null;
     const college = filters.college?.trim() || null;
     const program = filters.program?.trim() || null;
+    const includeUnpaid = Boolean(filters.includeUnpaid);
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
     const res = await pool.query<UnassignedStudentCandidate>(
@@ -514,6 +516,25 @@ export const batchesService = {
            SELECT 1 FROM public.internship_batch_members bm
            WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
          ))
+         AND ($7::boolean = true OR EXISTS (
+           SELECT 1
+           FROM public.enrollments e
+           JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
+           WHERE e.user_id = u.id
+             AND e.status = 'ACTIVE'
+             AND p.slug LIKE 'internship-%'
+             AND (
+               e.source IN ('ADMIN_MANUAL', 'CAMPUS_SPONSORED')
+               OR EXISTS (
+                 SELECT 1
+                 FROM public.orders o
+                 JOIN public.order_items oi ON oi.order_id = o.id
+                 WHERE o.user_id = e.user_id
+                   AND o.status = 'PAID'
+                   AND oi.item_id = p.id
+               )
+             )
+         ))
          AND ($2::varchar IS NULL OR ir.selected_pathway_id = $2::varchar OR ir.selected_pathway_title = $2::varchar)
          AND ($3::varchar IS NULL OR ir.college_id = $3::varchar OR ir.college_name = $3::varchar)
          AND ($4::varchar IS NULL OR ir.program_name = $4::varchar)
@@ -526,7 +547,7 @@ export const batchesService = {
          )
        ORDER BY u.name ASC NULLS LAST, ir.created_at DESC
        LIMIT $6`,
-      [batchId, pathwayId, college, program, search, limit]
+      [batchId, pathwayId, college, program, search, limit, includeUnpaid]
     );
 
     return { students: res.rows };
