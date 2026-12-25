@@ -76,15 +76,21 @@ export const formsService = {
       if (!dto.collegeName?.trim()) throw new ValidationError("Institution/College name is required");
     } else {
       for (const q of questions) {
-        if (!q?.required) continue;
+        if (q?.type === "section") continue;
         const val = answers[q.id];
         const isEmpty =
           val === undefined ||
           val === null ||
           (typeof val === "string" && !val.trim()) ||
           (Array.isArray(val) && val.length === 0);
-        if (isEmpty) {
+        if (q?.required && isEmpty) {
           throw new ValidationError(`"${q.label || q.id}" is required`);
+        }
+        if (q?.type === "phone" && !isEmpty) {
+          const digits = String(val).replace(/\D/g, "");
+          if (!/^\d{10}$/.test(digits)) {
+            throw new ValidationError(`Please enter a valid 10-digit number for "${q.title || q.label || q.id}"`);
+          }
         }
       }
     }
@@ -99,8 +105,12 @@ export const formsService = {
 
     let cleanPhone: string | null = null;
     if (String(rawPhone).trim()) {
+      const rawDigits = String(rawPhone).replace(/\D/g, "");
+      if (rawDigits.length > 10 && !(rawDigits.length === 12 && rawDigits.startsWith("91"))) {
+        throw new ValidationError("Please provide a valid 10-digit mobile number");
+      }
       cleanPhone = normalizePhone(String(rawPhone).trim());
-      if (isLegacySurvey && !cleanPhone) {
+      if (!cleanPhone) {
         throw new ValidationError("Please provide a valid 10-digit mobile number");
       }
     }
