@@ -28,6 +28,7 @@ import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
+import { getInternshipEligibility } from "../../services/internship-eligibility.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -483,6 +484,15 @@ lmsRouter.get(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const pathway = typeof req.query.pathway === "string" ? req.query.pathway : undefined;
     const data = await attendanceService.getStudentAttendance(req.user!.id, pathway);
+    res.json(data);
+  })
+);
+
+// NEP Internship Eligibility (₹988 paid `internship-*` pathways only)
+lmsRouter.get(
+  "/internship-eligibility",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await getInternshipEligibility(req.user!.id);
     res.json(data);
   })
 );
