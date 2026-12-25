@@ -23,6 +23,22 @@ adminCertificatesRouter.get(
   })
 );
 
+adminCertificatesRouter.get(
+  "/nep-batches",
+  asyncHandler(async (_req: CustomRequest, res: Response) => {
+    const batches = await certificatesService.listNepBatches();
+    res.json({ batches });
+  })
+);
+
+adminCertificatesRouter.post(
+  "/batch-generate",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await certificatesService.batchGenerateForNep(req.body, req.user?.id);
+    res.status(201).json(result);
+  })
+);
+
 adminCertificatesRouter.post(
   "/",
   asyncHandler(async (req: CustomRequest, res: Response) => {
