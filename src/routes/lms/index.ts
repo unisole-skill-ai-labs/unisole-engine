@@ -29,12 +29,20 @@ import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
 import { logbookService } from "../../services/logbook.service";
+import { batchesService } from "../../services/batches.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
 
 const canManageCalendar = requireRole(["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"]);
 const canReviewSubmissions = requireRole(["SUPER_ADMIN", "ADMIN", "MENTOR"]);
+const canManageBatches = requireRole([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "MENTOR",
+  "PROGRAM_MANAGER",
+  "COURSE_MANAGER",
+]);
 
 const submissionUploadLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -553,6 +561,99 @@ lmsRouter.delete(
   "/logbook/:id",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await logbookService.deleteEntry(req.user!.id, req.params.id);
+    res.json(data);
+  })
+);
+
+// Internship Batches & Roster (40–50 students / batch)
+lmsRouter.get(
+  "/batches/my-batch",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.listMyBatches(req.user!.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches/unassigned-students",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.listUnassignedStudents({
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.listBatches({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      collegeId: typeof req.query.collegeId === "string" ? req.query.collegeId : undefined,
+      mentorId: typeof req.query.mentorId === "string" ? req.query.mentorId : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/batches",
+  canManageBatches,
+  validateBody({ required: ["name"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.createBatch(req.body);
+    res.status(201).json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/batches/:id",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.updateBatch(req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/batches/:id",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.deleteBatch(req.params.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches/:id/roster",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.getRoster(req.params.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/batches/:id/roster",
+  canManageBatches,
+  validateBody({ required: ["userIds"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.assignStudents(req.params.id, req.user!.id, req.body.userIds);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/batches/:id/roster/:userId",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.removeStudent(req.params.id, req.params.userId);
     res.json(data);
   })
 );

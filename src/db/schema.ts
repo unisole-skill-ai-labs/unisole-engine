@@ -2934,4 +2934,100 @@ export const assignmentDoubts = pgTable(
   ]
 );
 
+// ============================================================
+// INTERNSHIP BATCHES & ROSTER (40–50 students / batch)
+// ============================================================
+
+export type InternshipBatchGrouping = "PROJECT" | "DOMAIN";
+export type InternshipBatchStatus = "DRAFT" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+
+export const internshipBatches = pgTable(
+  "internship_batches",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    name: varchar({ length: 160 }).notNull(),
+    groupingLevel: varchar("grouping_level", { length: 24 }).default("PROJECT").notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }),
+    collegeId: varchar("college_id", { length: 50 }),
+    mentorId: varchar("mentor_id", { length: 50 }),
+    supervisorId: varchar("supervisor_id", { length: 50 }),
+    capacity: smallint("capacity").default(45).notNull(),
+    meetingLink: varchar("meeting_link", { length: 500 }),
+    scheduleText: varchar("schedule_text", { length: 250 }),
+    status: varchar({ length: 24 }).default("ACTIVE").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_internship_batches_pathway").on(table.pathwayId),
+    index("idx_internship_batches_college").on(table.collegeId),
+    index("idx_internship_batches_mentor").on(table.mentorId),
+    index("idx_internship_batches_supervisor").on(table.supervisorId),
+    index("idx_internship_batches_status").on(table.status),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_batches_pathway",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.collegeId],
+      foreignColumns: [colleges.id],
+      name: "fk_internship_batches_college",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.mentorId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batches_mentor",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.supervisorId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batches_supervisor",
+    }).onDelete("set null"),
+    check("chk_internship_batches_grouping", sql`grouping_level IN ('PROJECT', 'DOMAIN')`),
+    check(
+      "chk_internship_batches_status",
+      sql`status IN ('DRAFT', 'ACTIVE', 'COMPLETED', 'ARCHIVED')`
+    ),
+    check("chk_internship_batches_capacity", sql`capacity >= 1 AND capacity <= 200`),
+  ]
+);
+
+export const internshipBatchMembers = pgTable(
+  "internship_batch_members",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    batchId: varchar("batch_id", { length: 50 }).notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    assignedBy: varchar("assigned_by", { length: 50 }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_internship_batch_member").on(table.batchId, table.userId),
+    index("idx_internship_batch_members_batch").on(table.batchId),
+    index("idx_internship_batch_members_user").on(table.userId),
+    foreignKey({
+      columns: [table.batchId],
+      foreignColumns: [internshipBatches.id],
+      name: "fk_internship_batch_members_batch",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batch_members_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.assignedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_batch_members_assigned_by",
+    }).onDelete("set null"),
+  ]
+);
+
 
