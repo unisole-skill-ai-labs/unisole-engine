@@ -595,6 +595,7 @@ lmsRouter.get(
       pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
       college: typeof req.query.college === "string" ? req.query.college : undefined,
       program: typeof req.query.program === "string" ? req.query.program : undefined,
+      includeUnpaid: req.query.includeUnpaid === "true" || req.query.includeUnpaid === "1",
       limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
     });
     res.json(data);
