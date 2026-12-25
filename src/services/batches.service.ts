@@ -1,0 +1,528 @@
+import crypto from "crypto";
+import { pool } from "../db";
+import { ConflictError, NotFoundError, ValidationError } from "../errors";
+import type { InternshipBatchGrouping, InternshipBatchStatus } from "../db/schema";
+
+const VALID_GROUPINGS: ReadonlySet<InternshipBatchGrouping> = new Set(["PROJECT", "DOMAIN"]);
+const VALID_STATUSES: ReadonlySet<InternshipBatchStatus> = new Set([
+  "DRAFT",
+  "ACTIVE",
+  "COMPLETED",
+  "ARCHIVED",
+]);
+
+export interface InternshipBatchRecord {
+  id: string;
+  name: string;
+  groupingLevel: InternshipBatchGrouping;
+  pathwayId: string | null;
+  collegeId: string | null;
+  mentorId: string | null;
+  supervisorId: string | null;
+  capacity: number;
+  meetingLink: string | null;
+  scheduleText: string | null;
+  status: InternshipBatchStatus;
+  createdAt: string;
+  updatedAt: string;
+  studentCount?: number;
+  pathwayTitle?: string | null;
+  collegeName?: string | null;
+  mentorName?: string | null;
+  supervisorName?: string | null;
+}
+
+export interface BatchRosterMember {
+  id: string;
+  batchId: string;
+  userId: string;
+  assignedBy: string | null;
+  assignedAt: string;
+  studentName: string | null;
+  studentPhone: string | null;
+  studentEmail: string | null;
+  collegeName: string | null;
+  programName: string | null;
+  universityRollNumber: string | null;
+  selectedPathwayTitle: string | null;
+}
+
+export interface UnassignedStudentCandidate {
+  userId: string;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  collegeId: string | null;
+  collegeName: string | null;
+  programName: string | null;
+  universityRollNumber: string | null;
+  selectedPathwayId: string | null;
+  selectedPathwayTitle: string | null;
+}
+
+function generateBatchId(): string {
+  return `batch_${crypto.randomBytes(12).toString("hex")}`;
+}
+
+function parseName(raw: unknown): string {
+  if (typeof raw !== "string") throw new ValidationError("Batch name is required.");
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > 160) {
+    throw new ValidationError("Batch name must be between 2 and 160 characters.");
+  }
+  return trimmed;
+}
+
+function parseOptionalId(raw: unknown, fieldName: string): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") throw new ValidationError(`${fieldName} must be a string.`);
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 50) throw new ValidationError(`${fieldName} must be at most 50 characters.`);
+  return trimmed;
+}
+
+function parseGrouping(
+  raw: unknown,
+  fallback: InternshipBatchGrouping = "PROJECT"
+): InternshipBatchGrouping {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const upper = String(raw).trim().toUpperCase() as InternshipBatchGrouping;
+  if (!VALID_GROUPINGS.has(upper)) {
+    throw new ValidationError("groupingLevel must be PROJECT or DOMAIN.");
+  }
+  return upper;
+}
+
+function parseStatus(
+  raw: unknown,
+  fallback: InternshipBatchStatus = "ACTIVE"
+): InternshipBatchStatus {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const upper = String(raw).trim().toUpperCase() as InternshipBatchStatus;
+  if (!VALID_STATUSES.has(upper)) {
+    throw new ValidationError("status must be DRAFT, ACTIVE, COMPLETED, or ARCHIVED.");
+  }
+  return upper;
+}
+
+function parseCapacity(raw: unknown, fallback = 45): number {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 200) {
+    throw new ValidationError("capacity must be an integer between 1 and 200.");
+  }
+  return num;
+}
+
+function parseMeetingLink(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") throw new ValidationError("meetingLink must be a string.");
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 500) throw new ValidationError("meetingLink must be at most 500 characters.");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ValidationError("meetingLink must be a valid http(s) URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ValidationError("meetingLink must use http or https protocol.");
+  }
+  return trimmed;
+}
+
+function parseScheduleText(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") throw new ValidationError("scheduleText must be a string.");
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 250) {
+    throw new ValidationError("scheduleText must be at most 250 characters.");
+  }
+  return trimmed;
+}
+
+function mapBatchRow(row: any): InternshipBatchRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    groupingLevel: row.groupingLevel,
+    pathwayId: row.pathwayId ?? null,
+    collegeId: row.collegeId ?? null,
+    mentorId: row.mentorId ?? null,
+    supervisorId: row.supervisorId ?? null,
+    capacity: Number(row.capacity),
+    meetingLink: row.meetingLink ?? null,
+    scheduleText: row.scheduleText ?? null,
+    status: row.status,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    ...(row.studentCount !== undefined ? { studentCount: Number(row.studentCount) } : {}),
+    ...(row.pathwayTitle !== undefined ? { pathwayTitle: row.pathwayTitle ?? null } : {}),
+    ...(row.collegeName !== undefined ? { collegeName: row.collegeName ?? null } : {}),
+    ...(row.mentorName !== undefined ? { mentorName: row.mentorName ?? null } : {}),
+    ...(row.supervisorName !== undefined ? { supervisorName: row.supervisorName ?? null } : {}),
+  };
+}
+
+const BATCH_SELECT_JOIN = `
+  b.id,
+  b.name,
+  b.grouping_level AS "groupingLevel",
+  b.pathway_id AS "pathwayId",
+  b.college_id AS "collegeId",
+  b.mentor_id AS "mentorId",
+  b.supervisor_id AS "supervisorId",
+  b.capacity,
+  b.meeting_link AS "meetingLink",
+  b.schedule_text AS "scheduleText",
+  b.status,
+  b.created_at AS "createdAt",
+  b.updated_at AS "updatedAt",
+  p.title AS "pathwayTitle",
+  c.name AS "collegeName",
+  m.name AS "mentorName",
+  s.name AS "supervisorName",
+  COALESCE(cnt.student_count, 0)::int AS "studentCount"
+`;
+
+const BATCH_FROM_JOIN = `
+  FROM public.internship_batches b
+  LEFT JOIN public.pathways p ON p.id = b.pathway_id
+  LEFT JOIN public.colleges c ON c.id = b.college_id
+  LEFT JOIN public.users m ON m.id = b.mentor_id
+  LEFT JOIN public.users s ON s.id = b.supervisor_id
+  LEFT JOIN (
+    SELECT batch_id, COUNT(*)::int AS student_count
+    FROM public.internship_batch_members
+    GROUP BY batch_id
+  ) cnt ON cnt.batch_id = b.id
+`;
+
+export const batchesService = {
+  async listMyBatches(userId: string): Promise<{ batches: InternshipBatchRecord[] }> {
+    const res = await pool.query(
+      `SELECT ${BATCH_SELECT_JOIN}
+       ${BATCH_FROM_JOIN}
+       JOIN public.internship_batch_members bm ON bm.batch_id = b.id
+       WHERE bm.user_id = $1
+         AND b.status IN ('ACTIVE', 'COMPLETED')
+       ORDER BY b.created_at DESC`,
+      [userId]
+    );
+    return { batches: res.rows.map(mapBatchRow) };
+  },
+
+  async listBatches(filters: {
+    status?: string;
+    pathwayId?: string;
+    collegeId?: string;
+    mentorId?: string;
+  }): Promise<{ batches: InternshipBatchRecord[] }> {
+    const status = filters.status?.trim() ? parseStatus(filters.status) : null;
+    const pathwayId = filters.pathwayId?.trim() || null;
+    const collegeId = filters.collegeId?.trim() || null;
+    const mentorId = filters.mentorId?.trim() || null;
+
+    const res = await pool.query(
+      `SELECT ${BATCH_SELECT_JOIN}
+       ${BATCH_FROM_JOIN}
+       WHERE ($1::varchar IS NULL OR b.status = $1::varchar)
+         AND ($2::varchar IS NULL OR b.pathway_id = $2::varchar)
+         AND ($3::varchar IS NULL OR b.college_id = $3::varchar)
+         AND ($4::varchar IS NULL OR b.mentor_id = $4::varchar)
+       ORDER BY
+         CASE b.status WHEN 'ACTIVE' THEN 0 WHEN 'DRAFT' THEN 1 WHEN 'COMPLETED' THEN 2 ELSE 3 END,
+         b.created_at DESC`,
+      [status, pathwayId, collegeId, mentorId]
+    );
+    return { batches: res.rows.map(mapBatchRow) };
+  },
+
+  async getBatchById(batchId: string): Promise<InternshipBatchRecord> {
+    const id = parseOptionalId(batchId, "batchId");
+    if (!id) throw new ValidationError("batchId is required.");
+    const res = await pool.query(
+      `SELECT ${BATCH_SELECT_JOIN}
+       ${BATCH_FROM_JOIN}
+       WHERE b.id = $1`,
+      [id]
+    );
+    if (!res.rows[0]) throw new NotFoundError("Batch not found.");
+    return mapBatchRow(res.rows[0]);
+  },
+
+  async createBatch(body: {
+    name?: unknown;
+    groupingLevel?: unknown;
+    pathwayId?: unknown;
+    collegeId?: unknown;
+    mentorId?: unknown;
+    supervisorId?: unknown;
+    capacity?: unknown;
+    meetingLink?: unknown;
+    scheduleText?: unknown;
+    status?: unknown;
+  }): Promise<{ batch: InternshipBatchRecord }> {
+    const id = generateBatchId();
+    const name = parseName(body.name);
+    const groupingLevel = parseGrouping(body.groupingLevel, "PROJECT");
+    const pathwayId = parseOptionalId(body.pathwayId, "pathwayId");
+    const collegeId = parseOptionalId(body.collegeId, "collegeId");
+    const mentorId = parseOptionalId(body.mentorId, "mentorId");
+    const supervisorId = parseOptionalId(body.supervisorId, "supervisorId");
+    const capacity = parseCapacity(body.capacity, 45);
+    const meetingLink = parseMeetingLink(body.meetingLink);
+    const scheduleText = parseScheduleText(body.scheduleText);
+    const status = parseStatus(body.status, "ACTIVE");
+
+    await pool.query(
+      `INSERT INTO public.internship_batches (
+         id, name, grouping_level, pathway_id, college_id, mentor_id, supervisor_id,
+         capacity, meeting_link, schedule_text, status, created_at, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())`,
+      [
+        id,
+        name,
+        groupingLevel,
+        pathwayId,
+        collegeId,
+        mentorId,
+        supervisorId,
+        capacity,
+        meetingLink,
+        scheduleText,
+        status,
+      ]
+    );
+
+    const batch = await this.getBatchById(id);
+    return { batch };
+  },
+
+  async updateBatch(
+    batchId: string,
+    body: {
+      name?: unknown;
+      groupingLevel?: unknown;
+      pathwayId?: unknown;
+      collegeId?: unknown;
+      mentorId?: unknown;
+      supervisorId?: unknown;
+      capacity?: unknown;
+      meetingLink?: unknown;
+      scheduleText?: unknown;
+      status?: unknown;
+    }
+  ): Promise<{ batch: InternshipBatchRecord }> {
+    const existing = await this.getBatchById(batchId);
+
+    const name = body.name !== undefined ? parseName(body.name) : existing.name;
+    const groupingLevel =
+      body.groupingLevel !== undefined
+        ? parseGrouping(body.groupingLevel)
+        : existing.groupingLevel;
+    const pathwayId =
+      body.pathwayId !== undefined ? parseOptionalId(body.pathwayId, "pathwayId") : existing.pathwayId;
+    const collegeId =
+      body.collegeId !== undefined ? parseOptionalId(body.collegeId, "collegeId") : existing.collegeId;
+    const mentorId =
+      body.mentorId !== undefined ? parseOptionalId(body.mentorId, "mentorId") : existing.mentorId;
+    const supervisorId =
+      body.supervisorId !== undefined
+        ? parseOptionalId(body.supervisorId, "supervisorId")
+        : existing.supervisorId;
+    const capacity =
+      body.capacity !== undefined ? parseCapacity(body.capacity) : existing.capacity;
+    const meetingLink =
+      body.meetingLink !== undefined ? parseMeetingLink(body.meetingLink) : existing.meetingLink;
+    const scheduleText =
+      body.scheduleText !== undefined ? parseScheduleText(body.scheduleText) : existing.scheduleText;
+    const status = body.status !== undefined ? parseStatus(body.status) : existing.status;
+
+    await pool.query(
+      `UPDATE public.internship_batches
+       SET
+         name = $2,
+         grouping_level = $3,
+         pathway_id = $4,
+         college_id = $5,
+         mentor_id = $6,
+         supervisor_id = $7,
+         capacity = $8,
+         meeting_link = $9,
+         schedule_text = $10,
+         status = $11,
+         updated_at = NOW()
+       WHERE id = $1`,
+      [
+        existing.id,
+        name,
+        groupingLevel,
+        pathwayId,
+        collegeId,
+        mentorId,
+        supervisorId,
+        capacity,
+        meetingLink,
+        scheduleText,
+        status,
+      ]
+    );
+
+    const batch = await this.getBatchById(existing.id);
+    return { batch };
+  },
+
+  async deleteBatch(batchId: string): Promise<{ deleted: true; id: string }> {
+    const existing = await this.getBatchById(batchId);
+    await pool.query(`DELETE FROM public.internship_batches WHERE id = $1`, [existing.id]);
+    return { deleted: true, id: existing.id };
+  },
+
+  async getRoster(batchId: string): Promise<{ batch: InternshipBatchRecord; members: BatchRosterMember[] }> {
+    const batch = await this.getBatchById(batchId);
+    const res = await pool.query<BatchRosterMember>(
+      `SELECT
+         bm.id,
+         bm.batch_id AS "batchId",
+         bm.user_id AS "userId",
+         bm.assigned_by AS "assignedBy",
+         bm.assigned_at AS "assignedAt",
+         u.name AS "studentName",
+         u.phone AS "studentPhone",
+         u.email AS "studentEmail",
+         COALESCE(ir.college_name, c.name) AS "collegeName",
+         ir.program_name AS "programName",
+         COALESCE(ir.university_roll_number, u.university_roll_number) AS "universityRollNumber",
+         ir.selected_pathway_title AS "selectedPathwayTitle"
+       FROM public.internship_batch_members bm
+       JOIN public.users u ON u.id = bm.user_id
+       LEFT JOIN public.internship_registrations ir ON ir.user_id = bm.user_id
+       LEFT JOIN public.colleges c ON c.id = ir.college_id
+       WHERE bm.batch_id = $1
+       ORDER BY u.name ASC NULLS LAST, bm.assigned_at ASC`,
+      [batch.id]
+    );
+    return { batch, members: res.rows };
+  },
+
+  async assignStudents(
+    batchId: string,
+    assignedBy: string,
+    userIdsRaw: unknown
+  ): Promise<{ added: number; skipped: number; batch: InternshipBatchRecord }> {
+    const batch = await this.getBatchById(batchId);
+    if (!Array.isArray(userIdsRaw) || userIdsRaw.length === 0) {
+      throw new ValidationError("userIds must be a non-empty array of student IDs.");
+    }
+
+    const uniqueUserIds = Array.from(
+      new Set(
+        userIdsRaw
+          .map((id) => (typeof id === "string" ? id.trim() : ""))
+          .filter((id) => id.length > 0 && id.length <= 50)
+      )
+    );
+    if (uniqueUserIds.length === 0) {
+      throw new ValidationError("No valid student userIds provided.");
+    }
+
+    const existingRes = await pool.query<{ user_id: string }>(
+      `SELECT user_id FROM public.internship_batch_members WHERE batch_id = $1`,
+      [batch.id]
+    );
+    const existingSet = new Set(existingRes.rows.map((r) => r.user_id));
+    const toInsert = uniqueUserIds.filter((id) => !existingSet.has(id));
+
+    if (existingSet.size + toInsert.length > batch.capacity) {
+      throw new ConflictError(
+        `Batch capacity (${batch.capacity}) would be exceeded. Current: ${existingSet.size}, trying to add: ${toInsert.length}.`
+      );
+    }
+
+    let added = 0;
+    for (const userId of toInsert) {
+      const insertRes = await pool.query(
+        `INSERT INTO public.internship_batch_members (batch_id, user_id, assigned_by, assigned_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (batch_id, user_id) DO NOTHING`,
+        [batch.id, userId, assignedBy]
+      );
+      added += insertRes.rowCount || 0;
+    }
+
+    const updatedBatch = await this.getBatchById(batch.id);
+    return {
+      added,
+      skipped: uniqueUserIds.length - added,
+      batch: updatedBatch,
+    };
+  },
+
+  async removeStudent(
+    batchId: string,
+    userId: string
+  ): Promise<{ removed: true; batch: InternshipBatchRecord }> {
+    const cleanBatchId = parseOptionalId(batchId, "batchId");
+    const cleanUserId = parseOptionalId(userId, "userId");
+    if (!cleanBatchId || !cleanUserId) {
+      throw new ValidationError("batchId and userId are required.");
+    }
+
+    await pool.query(
+      `DELETE FROM public.internship_batch_members WHERE batch_id = $1 AND user_id = $2`,
+      [cleanBatchId, cleanUserId]
+    );
+    const batch = await this.getBatchById(cleanBatchId);
+    return { removed: true, batch };
+  },
+
+  async listUnassignedStudents(filters: {
+    batchId?: string;
+    search?: string;
+    pathwayId?: string;
+    limit?: number;
+  }): Promise<{ students: UnassignedStudentCandidate[] }> {
+    const batchId = filters.batchId?.trim() || null;
+    const search = filters.search?.trim() ? `%${filters.search.trim()}%` : null;
+    const pathwayId = filters.pathwayId?.trim() || null;
+    const limit = Math.min(Math.max(Number(filters.limit) || 50, 1), 200);
+
+    const res = await pool.query<UnassignedStudentCandidate>(
+      `SELECT
+         u.id AS "userId",
+         u.name,
+         u.phone,
+         u.email,
+         ir.college_id AS "collegeId",
+         ir.college_name AS "collegeName",
+         ir.program_name AS "programName",
+         COALESCE(ir.university_roll_number, u.university_roll_number) AS "universityRollNumber",
+         ir.selected_pathway_id AS "selectedPathwayId",
+         ir.selected_pathway_title AS "selectedPathwayTitle"
+       FROM public.internship_registrations ir
+       JOIN public.users u ON u.id = ir.user_id
+       WHERE ($1::varchar IS NULL OR NOT EXISTS (
+           SELECT 1 FROM public.internship_batch_members bm
+           WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
+         ))
+         AND ($2::varchar IS NULL OR ir.selected_pathway_id = $2::varchar)
+         AND ($3::text IS NULL OR
+           u.name ILIKE $3::text OR
+           u.phone ILIKE $3::text OR
+           u.email ILIKE $3::text OR
+           ir.college_name ILIKE $3::text OR
+           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $3::text
+         )
+       ORDER BY u.name ASC NULLS LAST, ir.created_at DESC
+       LIMIT $4`,
+      [batchId, pathwayId, search, limit]
+    );
+
+    return { students: res.rows };
+  },
+};

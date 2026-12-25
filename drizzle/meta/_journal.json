@@ -57,6 +57,13 @@
       "when": 1795640000000,
       "tag": "0008_lesson_hls_video",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0010_internship_batches",
+      "breakpoints": true
     }
   ]
 }
