@@ -1,3 +1,5 @@
+import crypto from "crypto";
+import bcrypt from "bcryptjs";
 import { pool } from "../db";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import { extractUserRoles } from "../utils/admin-roles";
@@ -457,5 +459,183 @@ export const collegePortalService = {
     );
 
     return { reports: res.rows };
+  },
+
+  async listFacultyUsers(scope: CollegePortalScope) {
+    if (!scope.isAdminPreview) {
+      throw new ForbiddenError("Only Unisole admins can manage college faculty accounts.");
+    }
+    const res = await pool.query<{
+      id: string;
+      name: string | null;
+      phone: string | null;
+      email: string | null;
+      collegeId: string | null;
+      collegeName: string | null;
+      metadata: any;
+    }>(
+      `SELECT
+         u.id,
+         u.name,
+         u.phone,
+         u.email,
+         u.college_id AS "collegeId",
+         c.name AS "collegeName",
+         u.metadata
+       FROM public.users u
+       LEFT JOIN public.colleges c ON c.id = u.college_id
+       WHERE COALESCE(u.metadata->'roles', '[]'::jsonb) ?| array['COLLEGE_COORDINATOR', 'FACULTY_SUPERVISOR']
+       ORDER BY u.updated_at DESC, u.created_at DESC
+       LIMIT 200`
+    );
+
+    return {
+      faculty: res.rows.map((r) => {
+        const metaRoles: string[] = Array.isArray(r.metadata?.roles)
+          ? r.metadata.roles.map((x: any) => String(x).toUpperCase())
+          : [];
+        const collegeRole = metaRoles.includes("COLLEGE_COORDINATOR")
+          ? "COLLEGE_COORDINATOR"
+          : "FACULTY_SUPERVISOR";
+        return {
+          id: r.id,
+          name: r.name,
+          phone: r.phone,
+          email: r.email,
+          collegeId: r.collegeId || (typeof r.metadata?.collegeId === "string" ? r.metadata.collegeId : null),
+          collegeName: r.collegeName,
+          collegeRole,
+        };
+      }),
+    };
+  },
+
+  async upsertFacultyUser(
+    scope: CollegePortalScope,
+    body: {
+      name?: unknown;
+      phone?: unknown;
+      email?: unknown;
+      password?: unknown;
+      collegeRole?: unknown;
+      collegeId?: unknown;
+    }
+  ) {
+    if (!scope.isAdminPreview) {
+      throw new ForbiddenError("Only Unisole admins can add college faculty accounts.");
+    }
+
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (name.length < 2 || name.length > 150) {
+      throw new ValidationError("Name must be between 2 and 150 characters.");
+    }
+
+    const rawPhone = typeof body.phone === "string" ? body.phone.replace(/\D/g, "") : "";
+    const last10 = rawPhone.length >= 10 ? rawPhone.slice(-10) : "";
+    if (last10.length !== 10) {
+      throw new ValidationError("Valid 10-digit mobile number is required.");
+    }
+    const normalizedPhone = `+91${last10}`;
+
+    const collegeRole = String(body.collegeRole || "").trim().toUpperCase();
+    if (collegeRole !== "COLLEGE_COORDINATOR" && collegeRole !== "FACULTY_SUPERVISOR") {
+      throw new ValidationError("Role must be COLLEGE_COORDINATOR or FACULTY_SUPERVISOR.");
+    }
+
+    const collegeId = typeof body.collegeId === "string" ? body.collegeId.trim() : "";
+    if (!collegeId) {
+      throw new ValidationError("College is required.");
+    }
+
+    const email =
+      typeof body.email === "string" && body.email.trim() ? body.email.trim().toLowerCase() : null;
+
+    const rawPassword = typeof body.password === "string" ? body.password : "";
+    if (rawPassword.length < 6) {
+      throw new ValidationError("Temporary password must be at least 6 characters.");
+    }
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
+
+    const existingRes = await pool.query<{
+      id: string;
+      metadata: any;
+    }>(
+      `SELECT id, metadata FROM public.users
+       WHERE RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = $1
+       LIMIT 1`,
+      [last10]
+    );
+
+    if (existingRes.rows[0]) {
+      const existing = existingRes.rows[0];
+      const existingMeta = existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {};
+      const existingRoles: string[] = Array.isArray(existingMeta.roles)
+        ? existingMeta.roles.map((r: any) => String(r).toUpperCase())
+        : [];
+      const mergedRoles = Array.from(
+        new Set([
+          ...existingRoles.filter(
+            (r) => r !== "COLLEGE_COORDINATOR" && r !== "FACULTY_SUPERVISOR"
+          ),
+          collegeRole,
+        ])
+      );
+      const nextMeta = { ...existingMeta, roles: mergedRoles, collegeId };
+
+      const updated = await pool.query(
+        `UPDATE public.users
+         SET
+           name = $2,
+           email = COALESCE($3, email),
+           college_id = $4,
+           password_hash = $5,
+           password_updated_at = NOW(),
+           must_change_password = false,
+           is_active = true,
+           metadata = $6::jsonb,
+           updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, name, phone, email, college_id AS "collegeId"`,
+        [existing.id, name, email, collegeId, passwordHash, JSON.stringify(nextMeta)]
+      );
+      return { faculty: { ...updated.rows[0], collegeRole }, created: false };
+    }
+
+    const newId = `usr_${crypto.randomBytes(10).toString("hex")}`;
+    const meta = { roles: [collegeRole], collegeId };
+    const inserted = await pool.query(
+      `INSERT INTO public.users (
+         id, name, phone, email, role, college_id,
+         password_hash, password_updated_at, must_change_password, is_active,
+         metadata, created_at, updated_at
+       )
+       VALUES ($1, $2, $3, $4, 'MENTOR', $5, $6, NOW(), false, true, $7::jsonb, NOW(), NOW())
+       RETURNING id, name, phone, email, college_id AS "collegeId"`,
+      [newId, name, normalizedPhone, email, collegeId, passwordHash, JSON.stringify(meta)]
+    );
+    return { faculty: { ...inserted.rows[0], collegeRole }, created: true };
+  },
+
+  async removeFacultyRole(scope: CollegePortalScope, userId: string) {
+    if (!scope.isAdminPreview) {
+      throw new ForbiddenError("Only Unisole admins can remove college faculty access.");
+    }
+    const existingRes = await pool.query<{ id: string; metadata: any }>(
+      `SELECT id, metadata FROM public.users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) throw new NotFoundError("User not found.");
+
+    const meta = existing.metadata && typeof existing.metadata === "object" ? existing.metadata : {};
+    const nextRoles = (Array.isArray(meta.roles) ? meta.roles : []).filter(
+      (r: any) =>
+        !["COLLEGE_COORDINATOR", "FACULTY_SUPERVISOR"].includes(String(r).toUpperCase())
+    );
+    await pool.query(
+      `UPDATE public.users SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+      [userId, JSON.stringify({ ...meta, roles: nextRoles })]
+    );
+    return { removed: true, id: userId };
   },
 };

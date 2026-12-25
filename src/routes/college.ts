@@ -76,3 +76,30 @@ collegeRouter.get(
     res.json(data);
   })
 );
+
+collegeRouter.get(
+  "/faculty",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const scope = await resolveCollegeScope(req.user!, getReqCollegeId(req));
+    const data = await collegePortalService.listFacultyUsers(scope);
+    res.json(data);
+  })
+);
+
+collegeRouter.post(
+  "/faculty",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const scope = await resolveCollegeScope(req.user!, getReqCollegeId(req));
+    const data = await collegePortalService.upsertFacultyUser(scope, req.body || {});
+    res.status(data.created ? 201 : 200).json(data);
+  })
+);
+
+collegeRouter.delete(
+  "/faculty/:userId",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const scope = await resolveCollegeScope(req.user!, getReqCollegeId(req));
+    const data = await collegePortalService.removeFacultyRole(scope, req.params.userId);
+    res.json(data);
+  })
+);
