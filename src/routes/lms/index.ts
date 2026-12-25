@@ -30,6 +30,7 @@ import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
 import { logbookService } from "../../services/logbook.service";
 import { batchesService } from "../../services/batches.service";
+import { reportsService } from "../../services/reports.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -654,6 +655,56 @@ lmsRouter.delete(
   canManageBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.removeStudent(req.params.id, req.params.userId);
+    res.json(data);
+  })
+);
+
+// HPU NEP 2025 Internship Reports & Marks (50 Report + 50 Viva)
+lmsRouter.get(
+  "/reports/template",
+  asyncHandler(async (_req: CustomRequest, res: Response) => {
+    res.json(reportsService.getTemplate());
+  })
+);
+
+lmsRouter.get(
+  "/reports/me",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await reportsService.listStudentReports(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.put(
+  "/reports/me",
+  validateBody({ required: ["pathwayId"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await reportsService.upsertStudentReport(req.user!.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/reports/review",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await reportsService.listReviewReports({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/reports/:id/evaluate",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await reportsService.evaluateReport(req.user!.id, req.params.id, req.body);
     res.json(data);
   })
 );

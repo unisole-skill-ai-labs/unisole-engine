@@ -71,6 +71,13 @@
       "when": 1798200000000,
       "tag": "0010_internship_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798205000000,
+      "tag": "0011_internship_reports_marks",
+      "breakpoints": true
     }
   ]
 }
