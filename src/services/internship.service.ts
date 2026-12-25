@@ -908,7 +908,7 @@ export const internshipService = {
           ]
         );
         await client.query("COMMIT");
-        void this.notifyInternshipWelcomeWhatsApp(normalizedPhone);
+        void this.notifyInternshipWelcomeWhatsApp(normalizedPhone, cleanName, insertRes.rows[0].id);
         return {
           status: "created" as const,
           userId: insertRes.rows[0].id,
@@ -1037,7 +1037,11 @@ export const internshipService = {
     }
   },
 
-  async notifyInternshipWelcomeWhatsApp(phone: string | null | undefined): Promise<void> {
+  async notifyInternshipWelcomeWhatsApp(
+    phone: string | null | undefined,
+    fullName?: string | null,
+    userId?: string | null
+  ): Promise<void> {
     const templateId = (process.env.FAST2SMS_INTERNSHIP_TEMPLATE_ID || "").trim();
     if (!templateId) return;
 
@@ -1045,9 +1049,32 @@ export const internshipService = {
     const tenDigitPhone = digits.length >= 10 ? digits.slice(-10) : "";
     if (!tenDigitPhone) return;
 
+    const firstName =
+      String(fullName || "")
+        .trim()
+        .split(/\s+/)[0] || "Student";
+
+    // Atomic duplicate guard: claim welcomeWhatsappSentAt before calling Fast2SMS
+    if (userId) {
+      const claimRes = await pool.query(
+        `UPDATE public.users
+         SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{welcomeWhatsappSentAt}', to_jsonb($2::text), true)
+         WHERE id = $1
+           AND (metadata->>'welcomeWhatsappSentAt') IS NULL
+         RETURNING id`,
+        [userId, new Date().toISOString()]
+      );
+      if (claimRes.rowCount === 0) {
+        console.log(
+          `[InternshipWhatsApp] Skipping duplicate welcome send for ***${tenDigitPhone.slice(-4)}`
+        );
+        return;
+      }
+    }
+
     if (process.env.FAST2SMS_DRY_RUN === "true") {
       console.log(
-        `[InternshipWhatsApp][DRY_RUN] Would send Fast2SMS template ${templateId} to ***${tenDigitPhone.slice(-4)}`
+        `[InternshipWhatsApp][DRY_RUN] Would send Fast2SMS template ${templateId} to ***${tenDigitPhone.slice(-4)} (name="${firstName}")`
       );
       return;
     }
@@ -1063,6 +1090,9 @@ export const internshipService = {
       url.searchParams.set("authorization", apiKey);
       url.searchParams.set("message_id", templateId);
       url.searchParams.set("numbers", tenDigitPhone);
+      if (process.env.FAST2SMS_INTERNSHIP_SEND_NAME !== "false") {
+        url.searchParams.set("variables_values", firstName);
+      }
 
       const res = await fetch(url.toString(), {
         method: "GET",
@@ -1077,7 +1107,7 @@ export const internshipService = {
         return;
       }
       console.log(
-        `[InternshipWhatsApp] Sent template ${templateId} to ***${tenDigitPhone.slice(-4)}`
+        `[InternshipWhatsApp] Sent template ${templateId} to ***${tenDigitPhone.slice(-4)} (name="${firstName}")`
       );
     } catch (err) {
       console.warn(
@@ -1097,8 +1127,11 @@ export const internshipService = {
     totalPaise?: number | null;
     itemIds: string[];
   }): Promise<void> {
-    const webAppUrl = (process.env.GOOGLE_SHEET_PAYMENT_WEBHOOK_URL || "").trim();
-    if (!webAppUrl) return;
+    const webAppUrls = (process.env.GOOGLE_SHEET_PAYMENT_WEBHOOK_URL || "")
+      .split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (webAppUrls.length === 0) return;
 
     const normalizedPhone = normalizePhone(params.phone);
     if (!normalizedPhone) return;
@@ -1134,32 +1167,37 @@ export const internshipService = {
       const amountRupees =
         params.totalPaise != null ? Math.round(Number(params.totalPaise) / 100) : null;
 
-      const res = await fetch(webAppUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          secret,
-          phone: normalizedPhone,
-          tenDigitPhone: normalizedPhone.slice(-10),
-          studentName: params.studentName || "",
-          universityRollNumber:
-            regRes.rows[0]?.universityRollNumber || params.universityRollNumber || "",
-          paymentStatus: "PAID",
-          orderNumber: params.orderNumber || "",
-          paymentId: params.paymentId || "",
-          amountRupees,
-          pathwayTitle:
-            regRes.rows[0]?.selectedPathwayTitle || intRes.rows[0].title || "",
-          paidAt: new Date().toISOString(),
-        }),
-        signal: AbortSignal.timeout(8000),
+      const payloadBody = JSON.stringify({
+        secret,
+        phone: normalizedPhone,
+        tenDigitPhone: normalizedPhone.slice(-10),
+        studentName: params.studentName || "",
+        universityRollNumber:
+          regRes.rows[0]?.universityRollNumber || params.universityRollNumber || "",
+        paymentStatus: "PAID",
+        orderNumber: params.orderNumber || "",
+        paymentId: params.paymentId || "",
+        amountRupees,
+        pathwayTitle:
+          regRes.rows[0]?.selectedPathwayTitle || intRes.rows[0].title || "",
+        paidAt: new Date().toISOString(),
       });
 
-      if (!res.ok) {
-        console.warn(
-          `[InternshipSheet] Payment webhook returned HTTP ${res.status} for ***${normalizedPhone.slice(-4)}`
-        );
-      }
+      await Promise.allSettled(
+        webAppUrls.map(async (url) => {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: payloadBody,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) {
+            console.warn(
+              `[InternshipSheet] Payment webhook returned HTTP ${res.status} for ***${normalizedPhone.slice(-4)} (${url})`
+            );
+          }
+        })
+      );
     } catch (err: any) {
       console.warn(
         `[InternshipSheet] Failed to notify sheet of payment for ***${normalizedPhone.slice(-4)}:`,
