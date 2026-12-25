@@ -31,6 +31,10 @@ import { assignmentDoubtsService } from "../../services/assignment-doubts.servic
 import { logbookService } from "../../services/logbook.service";
 import { batchesService } from "../../services/batches.service";
 import { reportsService } from "../../services/reports.service";
+import {
+  assertInternshipEligible,
+  getInternshipEligibility,
+} from "../../services/internship-eligibility.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
@@ -526,6 +530,7 @@ lmsRouter.post(
   "/logbook",
   validateBody({ required: ["pathwayId", "weekNumber", "entryDate", "hoursCompleted", "summary"] }),
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id, String(req.body.pathwayId || ""));
     const data = await logbookService.createEntry(req.user!.id, req.body);
     res.status(201).json(data);
   })
@@ -553,6 +558,10 @@ lmsRouter.patch(
 lmsRouter.patch(
   "/logbook/:id",
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(
+      req.user!.id,
+      typeof req.body?.pathwayId === "string" ? req.body.pathwayId : undefined
+    );
     const data = await logbookService.updateEntry(req.user!.id, req.params.id, req.body);
     res.json(data);
   })
@@ -561,6 +570,7 @@ lmsRouter.patch(
 lmsRouter.delete(
   "/logbook/:id",
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id);
     const data = await logbookService.deleteEntry(req.user!.id, req.params.id);
     res.json(data);
   })
@@ -680,6 +690,7 @@ lmsRouter.put(
   "/reports/me",
   validateBody({ required: ["pathwayId"] }),
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id, String(req.body.pathwayId || ""));
     const data = await reportsService.upsertStudentReport(req.user!.id, req.body);
     res.json(data);
   })
@@ -705,6 +716,15 @@ lmsRouter.patch(
   canReviewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await reportsService.evaluateReport(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+// NEP Internship Eligibility (₹988 paid `internship-*` pathways only)
+lmsRouter.get(
+  "/internship-eligibility",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await getInternshipEligibility(req.user!.id);
     res.json(data);
   })
 );
