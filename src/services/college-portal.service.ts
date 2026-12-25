@@ -588,7 +588,7 @@ export const collegePortalService = {
            name = $2,
            email = COALESCE($3, email),
            college_id = $4,
-           password_hash = $5,
+           password = $5,
            password_updated_at = NOW(),
            must_change_password = false,
            is_active = true,
@@ -606,7 +606,7 @@ export const collegePortalService = {
     const inserted = await pool.query(
       `INSERT INTO public.users (
          id, name, phone, email, role, college_id,
-         password_hash, password_updated_at, must_change_password, is_active,
+         password, password_updated_at, must_change_password, is_active,
          metadata, created_at, updated_at
        )
        VALUES ($1, $2, $3, $4, 'MENTOR', $5, $6, NOW(), false, true, $7::jsonb, NOW(), NOW())
