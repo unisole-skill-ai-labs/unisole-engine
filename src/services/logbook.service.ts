@@ -1,8 +1,19 @@
 import { pool } from "../db";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../errors";
-import type { LogbookStatus } from "../db/schema";
+import type { LogbookActivityType, LogbookStatus } from "../db/schema";
 
 export const LOGBOOK_TARGET_HOURS = 120;
+export const LOGBOOK_PART_TARGETS: Record<LogbookActivityType, number> = {
+  THEORY: 30,
+  PRACTICAL: 40,
+  FIELD_WORK: 50,
+};
+
+const VALID_ACTIVITY_TYPES: ReadonlySet<LogbookActivityType> = new Set([
+  "THEORY",
+  "PRACTICAL",
+  "FIELD_WORK",
+]);
 
 const VALID_STATUSES: ReadonlySet<LogbookStatus> = new Set([
   "DRAFT",
@@ -24,6 +35,13 @@ export interface LogbookEntryRecord {
   weekNumber: number;
   entryDate: string;
   hoursCompleted: number;
+  activityType: LogbookActivityType;
+  title: string | null;
+  learningOutcome: string | null;
+  location: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  lessonId: string | null;
   summary: string;
   proofUrl: string | null;
   status: LogbookStatus;
@@ -39,21 +57,44 @@ export interface LogbookEntryRecord {
   verifierName?: string | null;
 }
 
+export interface LogbookActivityBreakdown {
+  totalHours: number;
+  verifiedHours: number;
+  targetHours: number;
+}
+
 export interface LogbookSummary {
   totalHours: number;
   verifiedHours: number;
   targetHours: number;
   progressPct: number;
+  byActivityType: Record<LogbookActivityType, LogbookActivityBreakdown>;
 }
 
-interface RawLogbookRow extends Omit<LogbookEntryRecord, "hoursCompleted"> {
+interface RawLogbookRow extends Omit<LogbookEntryRecord, "hoursCompleted" | "activityType"> {
   hoursCompleted: string | number;
+  activityType?: string | null;
+}
+
+function normalizeActivityType(raw?: unknown): LogbookActivityType {
+  const val = String(raw || "PRACTICAL").trim().toUpperCase();
+  if (val === "THEORY" || val === "PRACTICAL" || val === "FIELD_WORK") {
+    return val;
+  }
+  return "PRACTICAL";
 }
 
 function mapRow(row: RawLogbookRow): LogbookEntryRecord {
   return {
     ...row,
     hoursCompleted: Number(row.hoursCompleted),
+    activityType: normalizeActivityType(row.activityType),
+    title: row.title ?? null,
+    learningOutcome: row.learningOutcome ?? null,
+    location: row.location ?? null,
+    startTime: row.startTime ?? null,
+    endTime: row.endTime ?? null,
+    lessonId: row.lessonId ?? null,
   };
 }
 
@@ -61,16 +102,31 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export function computeLogbookSummary(entries: Array<{ hoursCompleted: number; status: LogbookStatus }>): LogbookSummary {
+export function computeLogbookSummary(
+  entries: Array<{ hoursCompleted: number; status: LogbookStatus; activityType?: LogbookActivityType }>
+): LogbookSummary {
   let totalHours = 0;
   let verifiedHours = 0;
+  const byActivityType: Record<LogbookActivityType, LogbookActivityBreakdown> = {
+    THEORY: { totalHours: 0, verifiedHours: 0, targetHours: LOGBOOK_PART_TARGETS.THEORY },
+    PRACTICAL: { totalHours: 0, verifiedHours: 0, targetHours: LOGBOOK_PART_TARGETS.PRACTICAL },
+    FIELD_WORK: { totalHours: 0, verifiedHours: 0, targetHours: LOGBOOK_PART_TARGETS.FIELD_WORK },
+  };
 
   for (const entry of entries) {
     const hrs = Number(entry.hoursCompleted) || 0;
+    const part = normalizeActivityType(entry.activityType);
     totalHours += hrs;
+    byActivityType[part].totalHours += hrs;
     if (entry.status === "VERIFIED") {
       verifiedHours += hrs;
+      byActivityType[part].verifiedHours += hrs;
     }
+  }
+
+  for (const part of ["THEORY", "PRACTICAL", "FIELD_WORK"] as const) {
+    byActivityType[part].totalHours = round2(byActivityType[part].totalHours);
+    byActivityType[part].verifiedHours = round2(byActivityType[part].verifiedHours);
   }
 
   totalHours = round2(totalHours);
@@ -82,6 +138,7 @@ export function computeLogbookSummary(entries: Array<{ hoursCompleted: number; s
     verifiedHours,
     targetHours: LOGBOOK_TARGET_HOURS,
     progressPct,
+    byActivityType,
   };
 }
 
@@ -187,6 +244,36 @@ function parseStudentStatus(raw: unknown, fallback: LogbookStatus = "DRAFT"): Lo
   return upper;
 }
 
+function parseActivityType(raw: unknown, fallback: LogbookActivityType = "PRACTICAL"): LogbookActivityType {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const val = String(raw).trim().toUpperCase() as LogbookActivityType;
+  if (!VALID_ACTIVITY_TYPES.has(val)) {
+    throw new ValidationError("activityType must be THEORY, PRACTICAL, or FIELD_WORK.");
+  }
+  return val;
+}
+
+function parseOptionalText(raw: unknown, fieldName: string, maxLen: number): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new ValidationError(`${fieldName} must be a string.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxLen) {
+    throw new ValidationError(`${fieldName} must be at most ${maxLen} characters.`);
+  }
+  return trimmed;
+}
+
+function parseOptionalTime(raw: unknown, fieldName: string): string | null {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string" || !/^\d{2}:\d{2}(:\d{2})?$/.test(raw.trim())) {
+    throw new ValidationError(`${fieldName} must be HH:MM format.`);
+  }
+  return raw.trim().slice(0, 8);
+}
+
 const ENTRY_SELECT_COLS = `
   e.id,
   e.user_id AS "userId",
@@ -195,6 +282,13 @@ const ENTRY_SELECT_COLS = `
   e.week_number AS "weekNumber",
   e.entry_date::text AS "entryDate",
   e.hours_completed AS "hoursCompleted",
+  e.activity_type AS "activityType",
+  e.title,
+  e.learning_outcome AS "learningOutcome",
+  e.location,
+  e.start_time AS "startTime",
+  e.end_time AS "endTime",
+  e.lesson_id AS "lessonId",
   e.summary,
   e.proof_url AS "proofUrl",
   e.status,
@@ -234,6 +328,13 @@ export const logbookService = {
       weekNumber?: unknown;
       entryDate?: unknown;
       hoursCompleted?: unknown;
+      activityType?: unknown;
+      title?: unknown;
+      learningOutcome?: unknown;
+      location?: unknown;
+      startTime?: unknown;
+      endTime?: unknown;
+      lessonId?: unknown;
       summary?: unknown;
       proofUrl?: unknown;
       status?: unknown;
@@ -244,6 +345,13 @@ export const logbookService = {
     const weekNumber = parseWeekNumber(body.weekNumber);
     const entryDate = parseEntryDate(body.entryDate);
     const hoursCompleted = parseHoursCompleted(body.hoursCompleted);
+    const activityType = parseActivityType(body.activityType, "PRACTICAL");
+    const title = parseOptionalText(body.title, "title", 200);
+    const learningOutcome = parseOptionalText(body.learningOutcome, "learningOutcome", 2000);
+    const location = parseOptionalText(body.location, "location", 200);
+    const startTime = parseOptionalTime(body.startTime, "startTime");
+    const endTime = parseOptionalTime(body.endTime, "endTime");
+    const lessonId = parseOptionalId(body.lessonId, "lessonId");
     const summaryText = parseSummary(body.summary);
     const proofUrl = parseProofUrl(body.proofUrl);
     const status = parseStudentStatus(body.status, "DRAFT");
@@ -251,9 +359,10 @@ export const logbookService = {
     const res = await pool.query<RawLogbookRow>(
       `INSERT INTO public.internship_logbook_entries (
          user_id, pathway_id, batch_id, week_number, entry_date,
-         hours_completed, summary, proof_url, status, created_at, updated_at
+         hours_completed, activity_type, title, learning_outcome, location,
+         start_time, end_time, lesson_id, summary, proof_url, status, created_at, updated_at
        )
-       VALUES ($1, $2, $3, $4, $5::date, $6::numeric, $7, $8, $9, NOW(), NOW())
+       VALUES ($1, $2, $3, $4, $5::date, $6::numeric, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
        RETURNING
          id,
          user_id AS "userId",
@@ -262,6 +371,13 @@ export const logbookService = {
          week_number AS "weekNumber",
          entry_date::text AS "entryDate",
          hours_completed AS "hoursCompleted",
+         activity_type AS "activityType",
+         title,
+         learning_outcome AS "learningOutcome",
+         location,
+         start_time AS "startTime",
+         end_time AS "endTime",
+         lesson_id AS "lessonId",
          summary,
          proof_url AS "proofUrl",
          status,
@@ -270,7 +386,24 @@ export const logbookService = {
          reviewer_note AS "reviewerNote",
          created_at AS "createdAt",
          updated_at AS "updatedAt"`,
-      [userId, pathwayId, batchId, weekNumber, entryDate, hoursCompleted, summaryText, proofUrl, status]
+      [
+        userId,
+        pathwayId,
+        batchId,
+        weekNumber,
+        entryDate,
+        hoursCompleted,
+        activityType,
+        title,
+        learningOutcome,
+        location,
+        startTime,
+        endTime,
+        lessonId,
+        summaryText,
+        proofUrl,
+        status,
+      ]
     );
 
     const entry = mapRow(res.rows[0]);
@@ -287,6 +420,13 @@ export const logbookService = {
       weekNumber?: unknown;
       entryDate?: unknown;
       hoursCompleted?: unknown;
+      activityType?: unknown;
+      title?: unknown;
+      learningOutcome?: unknown;
+      location?: unknown;
+      startTime?: unknown;
+      endTime?: unknown;
+      lessonId?: unknown;
       summary?: unknown;
       proofUrl?: unknown;
       status?: unknown;
@@ -322,6 +462,32 @@ export const logbookService = {
       body.hoursCompleted !== undefined
         ? parseHoursCompleted(body.hoursCompleted)
         : Number(existingRow.hoursCompleted);
+    const activityType =
+      body.activityType !== undefined
+        ? parseActivityType(body.activityType)
+        : normalizeActivityType(existingRow.activityType);
+    const title =
+      body.title !== undefined ? parseOptionalText(body.title, "title", 200) : existingRow.title ?? null;
+    const learningOutcome =
+      body.learningOutcome !== undefined
+        ? parseOptionalText(body.learningOutcome, "learningOutcome", 2000)
+        : existingRow.learningOutcome ?? null;
+    const location =
+      body.location !== undefined
+        ? parseOptionalText(body.location, "location", 200)
+        : existingRow.location ?? null;
+    const startTime =
+      body.startTime !== undefined
+        ? parseOptionalTime(body.startTime, "startTime")
+        : existingRow.startTime ?? null;
+    const endTime =
+      body.endTime !== undefined
+        ? parseOptionalTime(body.endTime, "endTime")
+        : existingRow.endTime ?? null;
+    const lessonId =
+      body.lessonId !== undefined
+        ? parseOptionalId(body.lessonId, "lessonId")
+        : existingRow.lessonId ?? null;
     const summaryText =
       body.summary !== undefined ? parseSummary(body.summary) : existingRow.summary;
     const proofUrl =
@@ -339,9 +505,16 @@ export const logbookService = {
          week_number = $4,
          entry_date = $5::date,
          hours_completed = $6::numeric,
-         summary = $7,
-         proof_url = $8,
-         status = $9,
+         activity_type = $7,
+         title = $8,
+         learning_outcome = $9,
+         location = $10,
+         start_time = $11,
+         end_time = $12,
+         lesson_id = $13,
+         summary = $14,
+         proof_url = $15,
+         status = $16,
          updated_at = NOW()
        WHERE id = $1
        RETURNING
@@ -352,6 +525,13 @@ export const logbookService = {
          week_number AS "weekNumber",
          entry_date::text AS "entryDate",
          hours_completed AS "hoursCompleted",
+         activity_type AS "activityType",
+         title,
+         learning_outcome AS "learningOutcome",
+         location,
+         start_time AS "startTime",
+         end_time AS "endTime",
+         lesson_id AS "lessonId",
          summary,
          proof_url AS "proofUrl",
          status,
@@ -360,7 +540,24 @@ export const logbookService = {
          reviewer_note AS "reviewerNote",
          created_at AS "createdAt",
          updated_at AS "updatedAt"`,
-      [id, pathwayId, batchId, weekNumber, entryDate, hoursCompleted, summaryText, proofUrl, status]
+      [
+        id,
+        pathwayId,
+        batchId,
+        weekNumber,
+        entryDate,
+        hoursCompleted,
+        activityType,
+        title,
+        learningOutcome,
+        location,
+        startTime,
+        endTime,
+        lessonId,
+        summaryText,
+        proofUrl,
+        status,
+      ]
     );
 
     const entry = mapRow(updatedRes.rows[0]);

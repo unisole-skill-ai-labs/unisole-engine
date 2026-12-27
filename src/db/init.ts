@@ -1537,6 +1537,13 @@ export async function initializeDatabase() {
         "week_number" smallint NOT NULL,
         "entry_date" date NOT NULL,
         "hours_completed" numeric(5, 2) NOT NULL,
+        "activity_type" varchar(24) DEFAULT 'PRACTICAL' NOT NULL,
+        "title" varchar(200),
+        "learning_outcome" text,
+        "location" varchar(200),
+        "start_time" varchar(16),
+        "end_time" varchar(16),
+        "lesson_id" varchar(50),
         "summary" text NOT NULL,
         "proof_url" text,
         "status" varchar(24) DEFAULT 'DRAFT' NOT NULL,
@@ -1558,6 +1565,15 @@ export async function initializeDatabase() {
         ON "public"."internship_logbook_entries" ("status", "updated_at" DESC);
       CREATE INDEX IF NOT EXISTS "idx_internship_logbook_batch"
         ON "public"."internship_logbook_entries" ("batch_id");
+
+      ALTER TABLE "public"."internship_logbook_entries"
+        ADD COLUMN IF NOT EXISTS "activity_type" varchar(24) DEFAULT 'PRACTICAL' NOT NULL,
+        ADD COLUMN IF NOT EXISTS "title" varchar(200),
+        ADD COLUMN IF NOT EXISTS "learning_outcome" text,
+        ADD COLUMN IF NOT EXISTS "location" varchar(200),
+        ADD COLUMN IF NOT EXISTS "start_time" varchar(16),
+        ADD COLUMN IF NOT EXISTS "end_time" varchar(16),
+        ADD COLUMN IF NOT EXISTS "lesson_id" varchar(50);
 
       CREATE TABLE IF NOT EXISTS "public"."internship_batches" (
         "id" varchar(50) PRIMARY KEY NOT NULL,

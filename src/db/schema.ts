@@ -2837,6 +2837,7 @@ export type LeadSource =
   | "SURVEY";
 
 export type LogbookStatus = "DRAFT" | "SUBMITTED" | "VERIFIED" | "NEEDS_REVISION";
+export type LogbookActivityType = "THEORY" | "PRACTICAL" | "FIELD_WORK";
 
 export const internshipLogbookEntries = pgTable(
   "internship_logbook_entries",
@@ -2848,6 +2849,13 @@ export const internshipLogbookEntries = pgTable(
     weekNumber: smallint("week_number").notNull(),
     entryDate: date("entry_date", { mode: "string" }).notNull(),
     hoursCompleted: numeric("hours_completed", { precision: 5, scale: 2 }).notNull(),
+    activityType: varchar("activity_type", { length: 24 }).default("PRACTICAL").notNull(),
+    title: varchar("title", { length: 200 }),
+    learningOutcome: text("learning_outcome"),
+    location: varchar("location", { length: 200 }),
+    startTime: varchar("start_time", { length: 16 }),
+    endTime: varchar("end_time", { length: 16 }),
+    lessonId: varchar("lesson_id", { length: 50 }),
     summary: text("summary").notNull(),
     proofUrl: text("proof_url"),
     status: varchar("status", { length: 24 }).default("DRAFT").notNull(),
