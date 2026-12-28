@@ -12,7 +12,7 @@ export interface InternshipCourseDef {
   slug: string;
   title: string;
   shortDescription: string;
-  streamGroup: "ARTS" | "COMMERCE" | "CS_IT" | "SCIENCE_PCM" | "SCIENCE_MED" | "BIOTECH" | "CUSTOM";
+  streamGroup: "ARTS" | "COMMERCE" | "CS_IT" | "SCIENCE_PCM" | "SCIENCE_MED" | "BIOTECH" | "COMMON" | "CUSTOM";
   streamLabel: string;
   subject?: "Physics" | "Mathematics" | "Chemistry";
   eligibleProgramIds: string[];
@@ -186,6 +186,84 @@ export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
     mrpPaise: 299900,
     highlights: ["Environmental Observation Walks", "Waste Management Study", "Bilingual Posters & Action Notes"],
     modules: BA_MODULES,
+  },
+
+  // =========================================================================
+  // 1B. Open to All Streams — Physical Education & Music (2 Projects)
+  // =========================================================================
+  {
+    pathwayId: "pwy_int_common_phys_ed",
+    courseId: "crs_int_common_phys_ed",
+    slug: "internship-physical-education",
+    title: "Physical Education",
+    shortDescription:
+      "Applied 120-hour internship in sports science, fitness assessment, wellness programming, and community physical education initiatives.",
+    streamGroup: "COMMON",
+    streamLabel: "Open to All Streams",
+    eligibleProgramIds: [
+      "prg_ba",
+      "prg_ma",
+      "prg_bcom",
+      "prg_mcom",
+      "prg_bba",
+      "prg_bca",
+      "prg_btech",
+      "prg_bsc",
+      "prg_pgdca",
+      "prg_other",
+    ],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Fitness & Wellness Assessment", "Community Sports Outreach", "Final Report & Viva"],
+    modules: [
+      { title: "Module 1: Foundations of Physical Education & Sports Science", description: "Exercise physiology, biomechanics, and wellness fundamentals (15 hrs)", hours: 15 },
+      { title: "Module 2: Fitness Assessment & Training Program Design", description: "Anthropometry, endurance/strength testing, and periodization (20 hrs)", hours: 20 },
+      { title: "Module 3: Sports Psychology, Nutrition & Injury Prevention", description: "Athlete mindset, recovery protocols, and first-aid basics (20 hrs)", hours: 20 },
+      { title: "Module 4: Field Practicum & Community Fitness Outreach", description: "Supervised coaching, campus wellness drives, and activity logs (30 hrs)", hours: 30 },
+      { title: "Module 5: Data Tracking, Report Writing & Campaign", description: "Participant progress analysis and structured documentation (20 hrs)", hours: 20 },
+      { title: "Module 6: Final Presentation, Report Submission & Viva", description: "Final internship report submission and viva-voce evaluation (15 hrs)", hours: 15 },
+    ],
+  },
+  {
+    pathwayId: "pwy_int_common_music",
+    courseId: "crs_int_common_music",
+    slug: "internship-music",
+    title: "Music",
+    shortDescription:
+      "Applied 120-hour internship in music performance, composition, digital audio production, cultural documentation, and music education.",
+    streamGroup: "COMMON",
+    streamLabel: "Open to All Streams",
+    eligibleProgramIds: [
+      "prg_ba",
+      "prg_ma",
+      "prg_bcom",
+      "prg_mcom",
+      "prg_bba",
+      "prg_bca",
+      "prg_btech",
+      "prg_bsc",
+      "prg_pgdca",
+      "prg_other",
+    ],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Performance & Production", "Folk & Classical Documentation", "Portfolio & Viva"],
+    modules: [
+      { title: "Module 1: Foundations of Music Theory & Cultural Heritage", description: "Core musical notation, ragas/scales, and regional traditions (15 hrs)", hours: 15 },
+      { title: "Module 2: Vocal / Instrumental Practice & Performance Skills", description: "Technique drills, stage presence, and repertoire planning (20 hrs)", hours: 20 },
+      { title: "Module 3: Digital Audio, Recording & Production Basics", description: "DAW workflows, mixing essentials, and acoustic recording (20 hrs)", hours: 20 },
+      { title: "Module 4: Field Project & Music Documentation / Teaching", description: "Archival recordings, workshops, or community music sessions (30 hrs)", hours: 30 },
+      { title: "Module 5: Portfolio Curation & Report Writing", description: "Audio/video portfolio assembly and structured internship report (20 hrs)", hours: 20 },
+      { title: "Module 6: Final Showcase, Submission & Viva", description: "Live/recorded showcase, final report, and viva-voce evaluation (15 hrs)", hours: 15 },
+    ],
   },
 
   // =========================================================================
