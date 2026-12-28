@@ -3115,4 +3115,62 @@ export const internshipReports = pgTable(
   ]
 );
 
+export const notices = pgTable(
+  "notices",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    senderId: varchar("sender_id", { length: 50 }).notNull(),
+    senderRole: varchar("sender_role", { length: 32 }).notNull(),
+    title: varchar({ length: 200 }).notNull(),
+    body: text().notNull(),
+    priority: varchar({ length: 16 }).default("NORMAL").notNull(),
+    targetRoles: text("target_roles").array().notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_notices_sender_created").on(table.senderId, table.createdAt),
+    index("idx_notices_active_created").on(table.isActive, table.createdAt),
+    foreignKey({
+      columns: [table.senderId],
+      foreignColumns: [users.id],
+      name: "fk_notices_sender",
+    }).onDelete("cascade"),
+    check(
+      "chk_notices_priority",
+      sql`priority IN ('NORMAL', 'IMPORTANT', 'URGENT')`
+    ),
+  ]
+);
+
+export const noticeReads = pgTable(
+  "notice_reads",
+  {
+    noticeId: varchar("notice_id", { length: 64 }).notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    readAt: timestamp("read_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.noticeId, table.userId], name: "pk_notice_reads" }),
+    index("idx_notice_reads_user").on(table.userId),
+    foreignKey({
+      columns: [table.noticeId],
+      foreignColumns: [notices.id],
+      name: "fk_notice_reads_notice",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_notice_reads_user",
+    }).onDelete("cascade"),
+  ]
+);
+
 
