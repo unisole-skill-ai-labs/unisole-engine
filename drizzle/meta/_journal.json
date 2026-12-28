@@ -78,6 +78,13 @@
       "when": 1798205000000,
       "tag": "0011_internship_reports_marks",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798444000000,
+      "tag": "0012_college_pricing_overrides",
+      "breakpoints": true
     }
   ]
 }

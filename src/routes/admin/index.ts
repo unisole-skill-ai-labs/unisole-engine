@@ -21,6 +21,7 @@ import { adminDailyLogsRouter } from "./daily-logs";
 import { adminMyWorkRouter } from "./my-work";
 import { adminOrdersRouter } from "./orders";
 import { adminPricingRouter } from "./pricing";
+import { adminCollegePricingRouter } from "./college-pricing";
 import { adminCouponsRouter } from "./coupons";
 import { adminFormsRouter } from "./forms";
 import { adminDashboardRouter } from "./dashboard";
@@ -81,6 +82,7 @@ adminRouter.use("/notices", adminNoticesRouter);
 // Financial Management & Pricing Suite (Super Admin & Admin)
 adminRouter.use("/orders", requireRole(["SUPER_ADMIN", "ADMIN"]), adminOrdersRouter);
 adminRouter.use("/pricing", requireRole(["SUPER_ADMIN", "ADMIN"]), adminPricingRouter);
+adminRouter.use("/college-pricing", requireRole(["SUPER_ADMIN", "ADMIN"]), adminCollegePricingRouter);
 adminRouter.use("/coupons", requireRole(["SUPER_ADMIN", "ADMIN"]), adminCouponsRouter);
 adminRouter.use("/payments", requireRole(["SUPER_ADMIN", "ADMIN"]), adminPaymentsRouter);
 
