@@ -445,6 +445,14 @@ export const batchesService = {
     }
 
     let added = 0;
+    const mentorRowRes = batch.mentorId
+      ? await pool.query<{ id: string }>(
+          `SELECT id FROM public.mentors WHERE user_id = $1 AND is_active = true LIMIT 1`,
+          [batch.mentorId]
+        )
+      : { rows: [] as Array<{ id: string }> };
+    const mentorRowId = mentorRowRes.rows[0]?.id || null;
+
     for (const userId of toInsert) {
       const insertRes = await pool.query(
         `INSERT INTO public.internship_batch_members (batch_id, user_id, assigned_by, assigned_at)
@@ -452,7 +460,32 @@ export const batchesService = {
          ON CONFLICT (batch_id, user_id) DO NOTHING`,
         [batch.id, userId, assignedBy]
       );
-      added += insertRes.rowCount || 0;
+      if ((insertRes.rowCount || 0) > 0) {
+        added += 1;
+        if (mentorRowId) {
+          const mmCheck = await pool.query(
+            `SELECT id FROM public.mentor_mentees WHERE mentor_id = $1 AND mentee_id = $2 LIMIT 1`,
+            [mentorRowId, userId]
+          );
+          if (mmCheck.rows.length === 0) {
+            await pool.query(
+              `INSERT INTO public.mentor_mentees (id, mentor_id, mentee_id, pathway_id, status, assigned_at, updated_at)
+               VALUES ($1, $2, $3, $4, 'ACTIVE', NOW(), NOW())`,
+              [
+                `mm_${batch.id.slice(0, 12)}_${userId.slice(0, 16)}_${Date.now().toString(36).slice(-4)}`,
+                mentorRowId,
+                userId,
+                batch.pathwayId,
+              ]
+            );
+          } else {
+            await pool.query(
+              `UPDATE public.mentor_mentees SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`,
+              [mmCheck.rows[0].id]
+            );
+          }
+        }
+      }
     }
 
     const updatedBatch = await this.getBatchById(batch.id);
@@ -499,57 +532,95 @@ export const batchesService = {
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
     const res = await pool.query<UnassignedStudentCandidate>(
-      `SELECT
+      `SELECT DISTINCT ON (u.id)
          u.id AS "userId",
          u.name,
          u.phone,
          u.email,
-         ir.college_id AS "collegeId",
-         ir.college_name AS "collegeName",
-         ir.program_name AS "programName",
+         COALESCE(ir.college_id, u.college_id) AS "collegeId",
+         COALESCE(ir.college_name, c.name) AS "collegeName",
+         COALESCE(ir.program_name, 'NEP Internship') AS "programName",
          COALESCE(ir.university_roll_number, u.university_roll_number) AS "universityRollNumber",
-         ir.selected_pathway_id AS "selectedPathwayId",
-         ir.selected_pathway_title AS "selectedPathwayTitle"
-       FROM public.internship_registrations ir
-       JOIN public.users u ON u.id = ir.user_id
-       WHERE ($1::varchar IS NULL OR NOT EXISTS (
+         COALESCE(ir.selected_pathway_id, ep.pathway_id) AS "selectedPathwayId",
+         COALESCE(ir.selected_pathway_title, ep.pathway_title) AS "selectedPathwayTitle"
+       FROM public.users u
+       LEFT JOIN LATERAL (
+         SELECT r.*
+         FROM public.internship_registrations r
+         WHERE r.user_id = u.id
+         ORDER BY r.created_at DESC
+         LIMIT 1
+       ) ir ON true
+       LEFT JOIN LATERAL (
+         SELECT p.id AS pathway_id, p.title AS pathway_title
+         FROM public.enrollments e
+         JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
+         WHERE e.user_id = u.id
+           AND e.status = 'ACTIVE'
+           AND p.slug LIKE 'internship-%'
+         ORDER BY e.enrolled_at DESC NULLS LAST
+         LIMIT 1
+       ) ep ON true
+       LEFT JOIN public.colleges c ON c.id = COALESCE(ir.college_id, u.college_id)
+       WHERE u.role = 'STUDENT'
+         AND u.is_active = true
+         AND ($1::varchar IS NULL OR NOT EXISTS (
            SELECT 1 FROM public.internship_batch_members bm
            WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
          ))
-         AND ($7::boolean = true OR EXISTS (
-           SELECT 1
-           FROM public.enrollments e
-           JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
-           WHERE e.user_id = u.id
-             AND e.status = 'ACTIVE'
-             AND p.slug LIKE 'internship-%'
-             AND (
-               e.source IN ('ADMIN_MANUAL', 'CAMPUS_SPONSORED')
-               OR EXISTS (
-                 SELECT 1
-                 FROM public.orders o
-                 JOIN public.order_items oi ON oi.order_id = o.id
-                 WHERE o.user_id = e.user_id
-                   AND o.status = 'PAID'
-                   AND oi.item_id = p.id
+         AND (
+           $7::boolean = true
+           OR EXISTS (
+             SELECT 1
+             FROM public.enrollments e
+             JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
+             WHERE e.user_id = u.id
+               AND e.status = 'ACTIVE'
+               AND p.slug LIKE 'internship-%'
+               AND (
+                 e.source IN ('ADMIN_MANUAL', 'CAMPUS_SPONSORED')
+                 OR EXISTS (
+                   SELECT 1
+                   FROM public.orders o
+                   JOIN public.order_items oi ON oi.order_id = o.id
+                   WHERE o.user_id = e.user_id
+                     AND o.status = 'PAID'
+                     AND oi.item_id = p.id
+                 )
                )
-             )
-         ))
-         AND ($2::varchar IS NULL OR ir.selected_pathway_id = $2::varchar OR ir.selected_pathway_title = $2::varchar)
-         AND ($3::varchar IS NULL OR ir.college_id = $3::varchar OR ir.college_name = $3::varchar)
-         AND ($4::varchar IS NULL OR ir.program_name = $4::varchar)
+           )
+           OR ($1::varchar IS NOT NULL AND EXISTS (
+             SELECT 1
+             FROM public.internship_batches b
+             JOIN public.mentors m ON m.user_id = b.mentor_id AND m.is_active = true
+             JOIN public.mentor_mentees mm ON mm.mentor_id = m.id AND mm.mentee_id = u.id AND mm.status = 'ACTIVE'
+             WHERE b.id = $1::varchar
+           ))
+         )
+         AND ($2::varchar IS NULL OR
+           COALESCE(ir.selected_pathway_id, ep.pathway_id) = $2::varchar OR
+           COALESCE(ir.selected_pathway_title, ep.pathway_title) = $2::varchar
+         )
+         AND ($3::varchar IS NULL OR
+           COALESCE(ir.college_id, u.college_id) = $3::varchar OR
+           COALESCE(ir.college_name, c.name) = $3::varchar
+         )
+         AND ($4::varchar IS NULL OR COALESCE(ir.program_name, 'NEP Internship') = $4::varchar)
          AND ($5::text IS NULL OR
            u.name ILIKE $5::text OR
            u.phone ILIKE $5::text OR
            u.email ILIKE $5::text OR
-           ir.college_name ILIKE $5::text OR
+           COALESCE(ir.college_name, c.name, '') ILIKE $5::text OR
            COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $5::text
          )
-       ORDER BY u.name ASC NULLS LAST, ir.created_at DESC
+       ORDER BY u.id, u.name ASC NULLS LAST
        LIMIT $6`,
       [batchId, pathwayId, college, program, search, limit, includeUnpaid]
     );
 
-    return { students: res.rows };
+    const sorted = [...res.rows].sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""))
+    );
+    return { students: sorted };
   },
 };

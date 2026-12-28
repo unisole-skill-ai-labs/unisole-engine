@@ -50,6 +50,19 @@ const canManageBatches = requireRole([
   "PROGRAM_MANAGER",
   "COURSE_MANAGER",
 ]);
+const canWriteBatches = requireRole([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "PROGRAM_MANAGER",
+]);
+
+function isMentorOnlyUser(user: any): boolean {
+  const roles = extractUserRoles(user);
+  const isElevated = roles.some((r) =>
+    ["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"].includes(r)
+  );
+  return roles.includes("MENTOR") && !isElevated;
+}
 
 const submissionUploadLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -582,6 +595,9 @@ lmsRouter.get(
       ["SUPER_ADMIN", "ADMIN", "MENTOR", "PROGRAM_MANAGER", "COURSE_MANAGER"].includes(r)
     );
     const targetUserId = isStaff && requestedUserId ? requestedUserId : req.user!.id;
+    if (isMentorOnlyUser(req.user) && targetUserId !== req.user!.id) {
+      await logbookService.assertMentorOwnsStudent(req.user!.id, targetUserId);
+    }
     const inline = req.query.inline === "1";
 
     const { buffer, filename } = await logbookExportService.generateLogbookPdf({
@@ -603,6 +619,17 @@ lmsRouter.get(
   canReviewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const batchId = typeof req.query.batchId === "string" ? req.query.batchId : undefined;
+    if (isMentorOnlyUser(req.user)) {
+      if (!batchId) {
+        res.status(403).json({ error: "Mentors must specify one of their assigned batches." });
+        return;
+      }
+      const batch = await batchesService.getBatchById(batchId);
+      if (batch.mentorId !== req.user!.id) {
+        res.status(403).json({ error: "Forbidden: You can only export your own assigned batches." });
+        return;
+      }
+    }
     const { buffer, filename } = await logbookExportService.generateBatchExcelById(batchId);
     res.setHeader(
       "Content-Type",
@@ -622,6 +649,7 @@ lmsRouter.get(
       pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
       batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
       userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+      mentorUserId: isMentorOnlyUser(req.user) ? req.user!.id : undefined,
       limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
     });
     res.json(data);
@@ -643,6 +671,9 @@ lmsRouter.patch(
   canReviewSubmissions,
   validateBody({ required: ["status"] }),
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      await logbookService.assertMentorOwnsEntry(req.user!.id, req.params.id);
+    }
     const data = await logbookService.verifyEntry(req.user!.id, req.params.id, req.body);
     res.json(data);
   })
@@ -652,6 +683,9 @@ lmsRouter.patch(
   "/logbook/:id/admin",
   canReviewSubmissions,
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      await logbookService.assertMentorOwnsEntry(req.user!.id, req.params.id);
+    }
     const data = await logbookService.adminUpdateEntry(req.user!.id, req.params.id, req.body);
     res.json(data);
   })
@@ -689,7 +723,7 @@ lmsRouter.get(
 
 lmsRouter.get(
   "/batches/unassigned-students",
-  canManageBatches,
+  canWriteBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.listUnassignedStudents({
       batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
@@ -708,11 +742,16 @@ lmsRouter.get(
   "/batches",
   canManageBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const mentorOnly = isMentorOnlyUser(req.user);
     const data = await batchesService.listBatches({
       status: typeof req.query.status === "string" ? req.query.status : undefined,
       pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
       collegeId: typeof req.query.collegeId === "string" ? req.query.collegeId : undefined,
-      mentorId: typeof req.query.mentorId === "string" ? req.query.mentorId : undefined,
+      mentorId: mentorOnly
+        ? req.user!.id
+        : typeof req.query.mentorId === "string"
+        ? req.query.mentorId
+        : undefined,
     });
     res.json(data);
   })
@@ -720,7 +759,7 @@ lmsRouter.get(
 
 lmsRouter.post(
   "/batches",
-  canManageBatches,
+  canWriteBatches,
   validateBody({ required: ["name"] }),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.createBatch(req.body);
@@ -730,7 +769,7 @@ lmsRouter.post(
 
 lmsRouter.patch(
   "/batches/:id",
-  canManageBatches,
+  canWriteBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.updateBatch(req.params.id, req.body);
     res.json(data);
@@ -739,7 +778,7 @@ lmsRouter.patch(
 
 lmsRouter.delete(
   "/batches/:id",
-  canManageBatches,
+  canWriteBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.deleteBatch(req.params.id);
     res.json(data);
@@ -750,6 +789,13 @@ lmsRouter.get(
   "/batches/:id/roster",
   canManageBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      const batch = await batchesService.getBatchById(req.params.id);
+      if (batch.mentorId !== req.user!.id) {
+        res.status(403).json({ error: "Forbidden: You can only view students in your own batches." });
+        return;
+      }
+    }
     const data = await batchesService.getRoster(req.params.id);
     res.json(data);
   })
@@ -757,7 +803,7 @@ lmsRouter.get(
 
 lmsRouter.post(
   "/batches/:id/roster",
-  canManageBatches,
+  canWriteBatches,
   validateBody({ required: ["userIds"] }),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.assignStudents(req.params.id, req.user!.id, req.body.userIds);
@@ -767,7 +813,7 @@ lmsRouter.post(
 
 lmsRouter.delete(
   "/batches/:id/roster/:userId",
-  canManageBatches,
+  canWriteBatches,
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const data = await batchesService.removeStudent(req.params.id, req.params.userId);
     res.json(data);

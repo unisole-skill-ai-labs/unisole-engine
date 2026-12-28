@@ -597,6 +597,7 @@ export const logbookService = {
     pathwayId?: string;
     batchId?: string;
     userId?: string;
+    mentorUserId?: string;
     limit?: number;
   }): Promise<{ entries: LogbookEntryRecord[] }> {
     const rawStatus = filters.status?.trim().toUpperCase();
@@ -613,6 +614,7 @@ export const logbookService = {
     const pathwayId = filters.pathwayId?.trim() || null;
     const batchId = filters.batchId?.trim() || null;
     const userId = filters.userId?.trim() || null;
+    const mentorUserId = filters.mentorUserId?.trim() || null;
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
     const res = await pool.query<RawLogbookRow>(
@@ -631,6 +633,28 @@ export const logbookService = {
          AND ($2::varchar IS NULL OR e.pathway_id = $2::varchar)
          AND ($3::varchar IS NULL OR e.batch_id = $3::varchar)
          AND ($4::varchar IS NULL OR e.user_id = $4::varchar)
+         AND ($6::varchar IS NULL OR
+           (e.batch_id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM public.internship_batches b
+             WHERE b.id = e.batch_id AND b.mentor_id = $6::varchar
+           ))
+           OR (e.batch_id IS NULL AND (
+             EXISTS (
+               SELECT 1
+               FROM public.internship_batch_members bm
+               JOIN public.internship_batches b ON b.id = bm.batch_id
+               WHERE bm.user_id = e.user_id AND b.mentor_id = $6::varchar
+             )
+             OR EXISTS (
+               SELECT 1
+               FROM public.mentor_mentees mm
+               JOIN public.mentors m ON m.id = mm.mentor_id
+               WHERE m.user_id = $6::varchar
+                 AND mm.mentee_id = e.user_id
+                 AND mm.status = 'ACTIVE'
+             )
+           ))
+         )
        ORDER BY
          CASE e.status
            WHEN 'SUBMITTED' THEN 0
@@ -640,10 +664,67 @@ export const logbookService = {
          END,
          e.updated_at DESC
        LIMIT $5`,
-      [status, pathwayId, batchId, userId, limit]
+      [status, pathwayId, batchId, userId, limit, mentorUserId]
     );
 
     return { entries: res.rows.map(mapRow) };
+  },
+
+  async assertMentorOwnsStudent(mentorUserId: string, studentUserId: string): Promise<void> {
+    const cleanMentorId = (mentorUserId || "").trim();
+    const cleanStudentId = (studentUserId || "").trim();
+    if (!cleanMentorId || !cleanStudentId) {
+      throw new ForbiddenError("Forbidden: You can only access your own assigned students.");
+    }
+    if (cleanMentorId === cleanStudentId) return;
+
+    const res = await pool.query<{ allowed: boolean }>(
+      `SELECT (
+         EXISTS (
+           SELECT 1
+           FROM public.internship_batch_members bm
+           JOIN public.internship_batches b ON b.id = bm.batch_id
+           WHERE bm.user_id = $2::varchar AND b.mentor_id = $1::varchar
+         )
+         OR EXISTS (
+           SELECT 1
+           FROM public.mentor_mentees mm
+           JOIN public.mentors m ON m.id = mm.mentor_id
+           WHERE m.user_id = $1::varchar
+             AND mm.mentee_id = $2::varchar
+             AND mm.status = 'ACTIVE'
+         )
+       ) AS allowed`,
+      [cleanMentorId, cleanStudentId]
+    );
+    if (!res.rows[0]?.allowed) {
+      throw new ForbiddenError("Forbidden: You can only access your own assigned students.");
+    }
+  },
+
+  async assertMentorOwnsEntry(mentorUserId: string, entryId: string): Promise<void> {
+    const id = assertUuid(entryId);
+    const res = await pool.query<{ userId: string; batchId: string | null; batchMentorId: string | null }>(
+      `SELECT
+         e.user_id AS "userId",
+         e.batch_id AS "batchId",
+         b.mentor_id AS "batchMentorId"
+       FROM public.internship_logbook_entries e
+       LEFT JOIN public.internship_batches b ON b.id = e.batch_id
+       WHERE e.id = $1`,
+      [id]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new NotFoundError("Logbook entry not found.");
+    }
+    if (row.batchId) {
+      if (row.batchMentorId !== mentorUserId) {
+        throw new ForbiddenError("Forbidden: You can only manage entries in your own assigned batches.");
+      }
+      return;
+    }
+    await this.assertMentorOwnsStudent(mentorUserId, row.userId);
   },
 
   async verifyEntry(

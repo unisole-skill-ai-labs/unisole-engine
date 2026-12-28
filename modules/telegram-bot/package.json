@@ -1,0 +1,30 @@
+{
+  "name": "@unisole/telegram-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Modular Telegram bot for Unisole NEP Internship batch channels, students, mentors, and admins. Runs inside unisole-engine as a toggleable PlatformModule.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "grammy": "^1.35.0",
+    "pdfkit": "^0.16.0",
+    "pg": "^8.13.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.0",
+    "@types/pdfkit": "^0.13.9",
+    "@types/pg": "^8.11.6",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
