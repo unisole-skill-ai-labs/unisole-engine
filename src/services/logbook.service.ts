@@ -5,8 +5,8 @@ import type { LogbookActivityType, LogbookStatus } from "../db/schema";
 export const LOGBOOK_TARGET_HOURS = 120;
 export const LOGBOOK_PART_TARGETS: Record<LogbookActivityType, number> = {
   THEORY: 30,
-  PRACTICAL: 40,
-  FIELD_WORK: 50,
+  PRACTICAL: 30,
+  FIELD_WORK: 60,
 };
 
 const VALID_ACTIVITY_TYPES: ReadonlySet<LogbookActivityType> = new Set([

@@ -24,11 +24,13 @@ import { lmsController } from "../../controllers/lms.controller";
 import { mentorshipController } from "../../controllers/mentorship.controller";
 import { enrollmentsController } from "../../controllers/enrollments.controller";
 import { notificationsService } from "../../services/notifications.service";
+import { noticesService } from "../../services/notices.service";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
 import { logbookService } from "../../services/logbook.service";
+import { logbookExportService } from "../../services/logbook-pdf.service";
 import { batchesService } from "../../services/batches.service";
 import { reportsService } from "../../services/reports.service";
 import {
@@ -348,6 +350,23 @@ lmsRouter.get("/mentor/cockpit", lmsController.getMentorCockpit);
 
 // Course Assignments Studio (Practice vs Test)
 lmsRouter.get("/assignments", lmsController.getAssignments);
+// General Mentor Doubts (Student Ask Mentor -> Mentor /admin/doubts inbox)
+lmsRouter.get(
+  "/doubts",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listAllMyDoubts(req.user!.id);
+    res.json({ doubts });
+  })
+);
+lmsRouter.post(
+  "/doubts",
+  validateBody({ required: ["doubtText"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.createGeneralDoubt(req.user!.id, req.body);
+    res.status(201).json({ doubt });
+  })
+);
+
 lmsRouter.get(
   "/assignments/doubts/admin",
   canReviewSubmissions,
@@ -491,6 +510,39 @@ lmsRouter.post(
   })
 );
 
+// Notices addressed to the logged-in learner/user role(s)
+lmsRouter.get(
+  "/notices",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const limit = Number(req.query.limit) || 50;
+    const data = await noticesService.getInbox(req.user!.id, roles, limit);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/notices/:id/read",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const updated = await noticesService.markRead(req.user!.id, roles, req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: "Notice not found" });
+      return;
+    }
+    res.json(updated);
+  })
+);
+
+lmsRouter.post(
+  "/notices/read-all",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const result = await noticesService.markAllRead(req.user!.id, roles);
+    res.json(result);
+  })
+);
+
 // Live Class Attendance
 lmsRouter.get(
   "/attendance",
@@ -508,6 +560,56 @@ lmsRouter.get(
     const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
     const data = await logbookService.listStudentEntries(req.user!.id, pathwayId);
     res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/checklist",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await logbookExportService.getStudentChecklist(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/export-pdf",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const requestedUserId = typeof req.query.userId === "string" ? req.query.userId : undefined;
+    const roles = extractUserRoles(req.user);
+    const isStaff = roles.some((r) =>
+      ["SUPER_ADMIN", "ADMIN", "MENTOR", "PROGRAM_MANAGER", "COURSE_MANAGER"].includes(r)
+    );
+    const targetUserId = isStaff && requestedUserId ? requestedUserId : req.user!.id;
+    const inline = req.query.inline === "1";
+
+    const { buffer, filename } = await logbookExportService.generateLogbookPdf({
+      studentUserId: targetUserId,
+      pathwayId,
+    });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `${inline ? "inline" : "attachment"}; filename="${filename}"`
+    );
+    res.send(buffer);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/export-batch-xlsx",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batchId = typeof req.query.batchId === "string" ? req.query.batchId : undefined;
+    const { buffer, filename } = await logbookExportService.generateBatchExcelById(batchId);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(buffer);
   })
 );
 
