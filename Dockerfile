@@ -11,6 +11,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 COPY modules/school/package.json ./modules/school/package.json
+COPY modules/telegram-bot/package.json ./modules/telegram-bot/package.json
 RUN npm ci
 
 COPY tsconfig.json drizzle.config.ts ./
@@ -19,7 +20,7 @@ COPY src ./src
 # Module sources are needed at build time for their TypeScript contracts (index.d.ts).
 COPY modules ./modules
 
-RUN npm run build
+RUN npm run build -w @unisole/telegram-bot && npm run build
 
 # ---- Runtime stage ----
 FROM node:22-alpine AS runtime
@@ -29,12 +30,14 @@ ENV NODE_ENV=production
 
 COPY package.json package-lock.json ./
 COPY modules/school/package.json ./modules/school/package.json
+COPY modules/telegram-bot/package.json ./modules/telegram-bot/package.json
 RUN npm ci --omit=dev
 
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/drizzle ./drizzle
-# Modules run from source (plain JavaScript, no build step).
+# Modules run from source (school) or compiled dist/ (telegram-bot).
 COPY modules ./modules
+COPY --from=build /app/modules/telegram-bot/dist ./modules/telegram-bot/dist
 
 # Runtime files written by the school module (see SCHOOL_DATA_DIR).
 RUN mkdir -p /app/data/school
