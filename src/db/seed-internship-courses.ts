@@ -940,11 +940,17 @@ export async function syncInternshipCourses(): Promise<{ synced: number }> {
   try {
     await client.query("BEGIN");
 
-    // Soft-deactivate superseded v1 seed IDs if they have no admin override
+    // Soft-deactivate superseded v1 seed IDs in both offerings_pricing and pathways
     await client.query(
       `UPDATE public.offerings_pricing
-       SET is_active = false, updated_at = NOW()
+       SET is_active = false, is_public = false, updated_at = NOW()
        WHERE item_type = 'PATHWAY' AND item_id = ANY($1::text[])`,
+      [LEGACY_SEEDED_INTERNSHIP_IDS]
+    );
+    await client.query(
+      `UPDATE public.pathways
+       SET is_active = false, status = 'DRAFT', updated_at = NOW()
+       WHERE id = ANY($1::text[])`,
       [LEGACY_SEEDED_INTERNSHIP_IDS]
     );
 
