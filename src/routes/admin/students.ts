@@ -1,6 +1,7 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { usersController } from "../../controllers/users.controller";
 import { adminStudentPasswordController } from "../../controllers/admin-student-password.controller";
+import { adminStudentTransferService } from "../../services/admin-student-transfer.service";
 import { requireRole } from "../../middleware/auth";
 import { validateBody } from "../../middleware/validate";
 
@@ -11,6 +12,23 @@ const passwordAdminGuard = requireRole(["SUPER_ADMIN", "ADMIN"]);
 adminStudentsRouter.get("/", usersController.list);
 adminStudentsRouter.post("/", validateBody({ required: ["phone"] }), usersController.create);
 adminStudentsRouter.post("/bulk-password", passwordAdminGuard, adminStudentPasswordController.bulkSetTempPasswords);
+adminStudentsRouter.get("/:id/full-profile", passwordAdminGuard, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await adminStudentTransferService.getFullProfile(req.params.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+adminStudentsRouter.put("/:id/full-profile", passwordAdminGuard, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const adminId = String((req as any).user?.id || "admin");
+    const result = await adminStudentTransferService.updateFullProfile(req.params.id, adminId, req.body || {});
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
 adminStudentsRouter.get("/:id/details", usersController.getDetailsById);
 adminStudentsRouter.get("/:id", usersController.getById);
 adminStudentsRouter.put("/:id", usersController.update);
