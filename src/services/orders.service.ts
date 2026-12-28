@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, pool } from "../db";
 import { ordersRepository, ListOrdersFilter } from "../repositories/orders.repository";
 import { pricingService } from "./pricing.service";
+import { collegePricingService } from "./college-pricing.service";
 import { razorpayService } from "./razorpay.service";
 import { authService } from "./auth.service";
 import { usersRepository } from "../repositories/users.repository";
@@ -98,6 +99,8 @@ export const ordersService = {
       metadata: Record<string, any>;
     }> = [];
 
+    const studentCollegeId = await collegePricingService.getStudentCollegeId(user.id);
+    let hasCollegePricingOverride = false;
     let calculatedTotalPaise = 0;
 
     for (const item of dto.items) {
@@ -114,7 +117,29 @@ export const ordersService = {
         throw new ConflictError(`You are already actively enrolled in: ${priceInfo.title}`);
       }
 
-      const lineTotal = priceInfo.pricePaise * qty;
+      // Server-side college-specific pricing override (never trust client price)
+      let effectiveUnitPricePaise = priceInfo.pricePaise;
+      let overrideMeta: Record<string, any> = {};
+      if (item.itemType === "PATHWAY" && studentCollegeId) {
+        const override = await collegePricingService.resolveEffectivePrice({
+          collegeId: studentCollegeId,
+          itemId: item.itemId,
+        });
+        if (override) {
+          effectiveUnitPricePaise = override.pricePaise;
+          hasCollegePricingOverride = true;
+          overrideMeta = {
+            collegePricingOverrideId: override.id,
+            collegePricingLabel: override.label,
+            collegePricingCollegeId: override.collegeId,
+            originalPricePaise: priceInfo.pricePaise,
+            gstInclusiveBasePaise: override.basePaise,
+            gstInclusiveTaxPaise: override.gstPaise,
+          };
+        }
+      }
+
+      const lineTotal = effectiveUnitPricePaise * qty;
       calculatedTotalPaise += lineTotal;
 
       resolvedItems.push({
@@ -122,17 +147,22 @@ export const ordersService = {
         itemId: item.itemId,
         itemTitle: priceInfo.title,
         quantity: qty,
-        unitPricePaise: priceInfo.pricePaise,
+        unitPricePaise: effectiveUnitPricePaise,
         totalPricePaise: lineTotal,
-        metadata: item.metadata || {},
+        metadata: { ...(item.metadata || {}), ...overrideMeta },
       });
     }
 
-    // 2. Evaluate Coupon if provided
+    // 2. Evaluate Coupon if provided (strictly NO stacking with college partner pricing)
     let discountAmountPaise = 0;
     let validatedCouponCode: string | null = null;
 
     if (dto.couponCode && dto.couponCode.trim()) {
+      if (hasCollegePricingOverride) {
+        throw new ValidationError(
+          "Promo codes cannot be combined with special college partner pricing."
+        );
+      }
       const couponEval = await pricingService.evaluateCoupon(
         dto.couponCode.trim(),
         resolvedItems.map((ri) => ({

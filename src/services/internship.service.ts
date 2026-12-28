@@ -1,4 +1,5 @@
 import { pool } from "../db";
+import { collegePricingService } from "./college-pricing.service";
 import { normalizePhone, toTitleCase } from "../helpers/formatters";
 import { matchCollegeText } from "../utils/college-matcher";
 import { matchProgramText } from "../utils/program-matcher";
@@ -150,11 +151,14 @@ async function fetchInternshipOptionsFromDb() {
     };
   });
 
+  const collegePricingOverrides = await collegePricingService.listActiveOverrides();
+
   return {
     colleges: collegesRes.rows,
     programs,
     yearOptions: YEAR_OF_STUDY_OPTIONS,
     internshipCourses,
+    collegePricingOverrides,
   };
 }
 
