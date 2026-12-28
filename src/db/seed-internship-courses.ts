@@ -187,6 +187,60 @@ export const INTERNSHIP_COURSES: InternshipCourseDef[] = [
     highlights: ["Environmental Observation Walks", "Waste Management Study", "Bilingual Posters & Action Notes"],
     modules: BA_MODULES,
   },
+  {
+    pathwayId: "pwy_int_ba_phys_ed",
+    courseId: "crs_int_ba_phys_ed",
+    slug: "internship-ba-physical-education",
+    title: "Athlete Fitness, Nutrition and Injury Prevention Guidance",
+    shortDescription:
+      "Applied 120-hour internship focused on athlete fitness assessment, sports nutrition planning, and injury prevention guidance.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Physical Education",
+    eligibleProgramIds: ["prg_ba"],
+    eligibleStreamIds: ["str_ba_phys_ed"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Fitness & Wellness Assessment", "Nutrition & Recovery Plans", "Injury Prevention Practicum"],
+    modules: [
+      { title: "Module 1: Foundations of Physical Education & Sports Science", description: "Exercise physiology, biomechanics, and wellness fundamentals (15 hrs)", hours: 15 },
+      { title: "Module 2: Athlete Fitness Assessment & Program Design", description: "Anthropometry, endurance/strength testing, and periodization (20 hrs)", hours: 20 },
+      { title: "Module 3: Sports Nutrition, Hydration & Recovery", description: "Balanced nutrition planning, meal timing, and recovery protocols (20 hrs)", hours: 20 },
+      { title: "Module 4: Injury Prevention & Field Practicum", description: "Warm-up routines, first-aid basics, and supervised coaching (30 hrs)", hours: 30 },
+      { title: "Module 5: Progress Tracking & Report Writing", description: "Participant fitness logs, analysis, and structured documentation (20 hrs)", hours: 20 },
+      { title: "Module 6: Final Presentation, Report Submission & Viva", description: "Final internship report submission and viva-voce evaluation (15 hrs)", hours: 15 },
+    ],
+  },
+  {
+    pathwayId: "pwy_int_ba_music",
+    courseId: "crs_int_ba_music",
+    slug: "internship-ba-music",
+    title: "Music",
+    shortDescription:
+      "Applied 120-hour internship in music performance, composition, digital audio production, cultural documentation, and music education.",
+    streamGroup: "ARTS",
+    streamLabel: "BA – Music",
+    eligibleProgramIds: ["prg_ba"],
+    eligibleStreamIds: ["str_ba_music"],
+    duration: "120 Hours (8–10 Weeks)",
+    totalHours: 120,
+    pricePaise: INTERNSHIP_FEE_PAISE,
+    basePaise: INTERNSHIP_BASE_PAISE,
+    gstPaise: INTERNSHIP_GST_PAISE,
+    mrpPaise: 299900,
+    highlights: ["Performance & Production", "Folk & Classical Documentation", "Portfolio & Viva"],
+    modules: [
+      { title: "Module 1: Foundations of Music Theory & Cultural Heritage", description: "Core musical notation, ragas/scales, and regional traditions (15 hrs)", hours: 15 },
+      { title: "Module 2: Vocal / Instrumental Practice & Performance Skills", description: "Technique drills, stage presence, and repertoire planning (20 hrs)", hours: 20 },
+      { title: "Module 3: Digital Audio, Recording & Production Basics", description: "DAW workflows, mixing essentials, and acoustic recording (20 hrs)", hours: 20 },
+      { title: "Module 4: Field Project & Music Documentation / Teaching", description: "Archival recordings, workshops, or community music sessions (30 hrs)", hours: 30 },
+      { title: "Module 5: Portfolio Curation & Report Writing", description: "Audio/video portfolio assembly and structured internship report (20 hrs)", hours: 20 },
+      { title: "Module 6: Final Showcase, Submission & Viva", description: "Live/recorded showcase, final report, and viva-voce evaluation (15 hrs)", hours: 15 },
+    ],
+  },
 
   // =========================================================================
   // 2. B.Com / BBA – Commerce & Management (4 Projects + Other)
@@ -793,6 +847,8 @@ const LEGACY_SEEDED_INTERNSHIP_IDS = [
   "pwy_int_bsc_physics",
   "pwy_int_bsc_math",
   "pwy_int_bsc_chem",
+  "pwy_int_common_phys_ed",
+  "pwy_int_common_music",
 ];
 
 /**

@@ -199,6 +199,26 @@ export const CANONICAL_PROGRAMS: ProgramSeedDef[] = [
     name: "BA",
     aliases: ["ba", "b.a", "b.a.", "bachelor of arts"],
     sortOrder: 4,
+    streams: [
+      {
+        id: "str_ba_general",
+        name: "General / Arts & Humanities",
+        aliases: ["general", "arts", "humanities", "arts & humanities"],
+        sortOrder: 1,
+      },
+      {
+        id: "str_ba_phys_ed",
+        name: "Physical Education",
+        aliases: ["physical education", "pe", "phys ed", "sports"],
+        sortOrder: 2,
+      },
+      {
+        id: "str_ba_music",
+        name: "Music",
+        aliases: ["music", "vocal music", "instrumental music"],
+        sortOrder: 3,
+      },
+    ],
   },
   {
     id: "prg_bcom",
