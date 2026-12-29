@@ -21,12 +21,13 @@ export type PendingFlow =
   | { kind: "link_channel"; batchId: string }
   | { kind: "link_discussion"; batchId: string }
   | { kind: "bulk_csv"; batchId: string }
-  | { kind: "new_assignment"; batchId: string }
+  | { kind: "new_assignment"; batchIds: string[]; label?: string }
   | { kind: "class_remind_time"; channelId: string; page: number }
   | { kind: "class_remind_msg"; channelId: string; page: number }
   | { kind: "weekly_nudge_time" }
   | { kind: "weekly_nudge_hours" }
-  | { kind: "asg_reminder_hours"; which: "first" | "second" };
+  | { kind: "asg_reminder_hours"; which: "first" | "second" }
+  | { kind: "ping_mentor_msg" };
 
 export interface SessionData {
   flow: PendingFlow;
@@ -36,6 +37,14 @@ export interface SessionData {
   broadcastPage: number;
   unlinkedSelectedChannelIds: string[];
   unlinkedPage: number;
+  pingSelectedMentorIds: string[];
+  pingPage: number;
+  pingCustomMessage: string | null;
+  vjSelectedChannelIds: string[];
+  vjPage: number;
+  adminViewMode: "ADMIN" | "MENTOR";
+  autoClean: boolean;
+  cleanableMessageIds: number[];
 }
 
 export function createInitialSession(): SessionData {
@@ -47,5 +56,13 @@ export function createInitialSession(): SessionData {
     broadcastPage: 0,
     unlinkedSelectedChannelIds: [],
     unlinkedPage: 0,
+    pingSelectedMentorIds: [],
+    pingPage: 0,
+    pingCustomMessage: null,
+    vjSelectedChannelIds: [],
+    vjPage: 0,
+    adminViewMode: "ADMIN",
+    autoClean: false,
+    cleanableMessageIds: [],
   };
 }

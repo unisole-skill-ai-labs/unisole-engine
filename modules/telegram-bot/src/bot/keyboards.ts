@@ -28,7 +28,10 @@ export function cancelKeyboard(helpKey = "general"): InlineKeyboard {
   return helpAndCancelRow(new InlineKeyboard(), helpKey);
 }
 
-export function mainMenuKeyboard(role: UserRole): InlineKeyboard {
+export function mainMenuKeyboard(
+  role: UserRole,
+  adminViewMode?: "ADMIN" | "MENTOR"
+): InlineKeyboard {
   if (role === "STUDENT") {
     return new InlineKeyboard()
       .text("📝 Log Hours", "stu:log")
@@ -47,18 +50,23 @@ export function mainMenuKeyboard(role: UserRole): InlineKeyboard {
       .text("❓ Help", "help:menu_student");
   }
 
-  if (role === "MENTOR") {
-    return new InlineKeyboard()
+  if (role === "MENTOR" || (role === "ADMIN" && adminViewMode === "MENTOR")) {
+    const kb = new InlineKeyboard()
       .text("⏳ Pending Queue", "rev:queue")
       .text("❓ Open Doubts", "rev:doubts")
       .row()
       .text("📚 My Batches", "rev:batches")
       .text("📢 Post Notice", "rev:notice")
       .row()
-      .text("📊 Export Excel", "rev:excel")
+      .text("📊 Batch Excel", "rev:excel")
       .text("🔔 Nudge Inactive", "rev:nudge")
       .row()
+      .text("🔔 Class Remind", "adm:classremind")
       .text("❓ Help", "help:menu_mentor");
+    if (role === "ADMIN") {
+      kb.row().text("🛰 Back to Admin View", "mode:admin");
+    }
+    return kb;
   }
 
   return new InlineKeyboard()
@@ -86,7 +94,28 @@ export function mainMenuKeyboard(role: UserRole): InlineKeyboard {
     .text("❓ Open Doubts", "rev:doubts")
     .text("📊 Batch Excel", "rev:excel")
     .row()
+    .text("👨‍🏫 Mentor View", "mode:mentor")
+    .text("👀 Student Preview", "demo:student")
+    .row()
     .text("❓ Help", "help:menu_admin");
+}
+
+export function demoStudentMenuKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("📝 Log Hours", "demostu:log")
+    .text("📊 My Progress", "demostu:progress")
+    .row()
+    .text("↩️ My Entries", "demostu:entries")
+    .text("📋 Assignments", "demostu:assignments")
+    .row()
+    .text("📄 Download PDF", "demostu:pdf")
+    .text("💬 Ask Mentor", "demostu:doubt")
+    .row()
+    .text("🗂 My Doubts", "demostu:mydoubts")
+    .text("📢 My Batch Info", "demostu:batch")
+    .row()
+    .text("💡 Quick FAQ", "demostu:faq")
+    .text("🛰 Back to Admin View", "mode:admin");
 }
 
 export function activityPartKeyboard(): InlineKeyboard {
@@ -290,7 +319,137 @@ export function verifiedJoinChannelKeyboard(
     kb.row();
   }
 
-  return helpAndCancelRow(kb, "menu_admin");
+  if (channels.length > 0) {
+    kb.text("🌐 Generate All Links", "vjall")
+      .text("☑️ Multi-Select", "vjm:open")
+      .row();
+  }
+
+  return helpAndCancelRow(kb, "verified_join");
+}
+
+export function verifiedJoinMultiSelectKeyboard(
+  batches: Batch[],
+  selectedChannelIds: string[],
+  page = 0,
+  pageSize = 5
+): InlineKeyboard {
+  const channels = groupBatchesByChannel(batches);
+  const selected = new Set(selectedChannelIds);
+  const totalPages = Math.max(1, Math.ceil(channels.length / pageSize));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = channels.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+  const kb = new InlineKeyboard();
+  for (const ch of slice) {
+    const mark = selected.has(ch.channelId) ? "☑️" : "⬜";
+    const suffix = ch.batches.length > 1 ? ` (${ch.batches.length})` : "";
+    kb.text(`${mark} ${ch.title}${suffix}`.slice(0, 42), `vjm:tog:${ch.channelId}`).row();
+  }
+
+  if (totalPages > 1) {
+    if (safePage > 0) kb.text("⬅️ Prev", `vjm:pg:${safePage - 1}`);
+    kb.text(`${safePage + 1}/${totalPages}`, `vjm:noop:${safePage}`);
+    if (safePage < totalPages - 1) kb.text("Next ➡️", `vjm:pg:${safePage + 1}`);
+    kb.row();
+  }
+
+  kb.text("Select All", "vjm:all")
+    .text("Clear", "vjm:clr")
+    .row()
+    .text(`✅ Generate Selected (${selected.size})`, "vjm:go")
+    .row();
+  return helpAndCancelRow(kb, "verified_join");
+}
+
+export function batchExcelPickerKeyboard(
+  batches: Batch[],
+  mode: "channel" | "batch" = "channel",
+  page = 0,
+  pageSize = 5
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  kb.text(mode === "channel" ? "📺 By Channel ✓" : "📺 By Channel", "xls:mode:channel")
+    .text(mode === "batch" ? "🗂 By Batch ✓" : "🗂 By Batch", "xls:mode:batch")
+    .row();
+
+  if (mode === "channel") {
+    const channels = groupBatchesByChannel(batches);
+    const totalPages = Math.max(1, Math.ceil(channels.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = channels.slice(safePage * pageSize, (safePage + 1) * pageSize);
+    for (const ch of slice) {
+      const suffix = ch.batches.length > 1 ? ` (${ch.batches.length})` : "";
+      kb.text(`📺 ${ch.title}${suffix}`.slice(0, 42), `xls:ch:${ch.channelId}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `xls:pg:ch:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `xls:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `xls:pg:ch:${safePage + 1}`);
+      kb.row();
+    }
+  } else {
+    const totalPages = Math.max(1, Math.ceil(batches.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = batches.slice(safePage * pageSize, (safePage + 1) * pageSize);
+    for (const b of slice) {
+      const icon = b.telegramChannelId ? "📺" : "⚪";
+      kb.text(`${icon} ${b.name}`.slice(0, 42), `xls:b:${b.id}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `xls:pg:b:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `xls:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `xls:pg:b:${safePage + 1}`);
+      kb.row();
+    }
+  }
+
+  return helpAndCancelRow(kb, "general");
+}
+
+export function mentorNoticePickerKeyboard(
+  batches: Batch[],
+  mode: "channel" | "batch" = "channel",
+  page = 0,
+  pageSize = 5
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  kb.text(mode === "channel" ? "📺 By Channel ✓" : "📺 By Channel", "ntc:mode:channel")
+    .text(mode === "batch" ? "🗂 By Batch ✓" : "🗂 By Batch", "ntc:mode:batch")
+    .row();
+
+  if (mode === "channel") {
+    const channels = groupBatchesByChannel(batches);
+    const totalPages = Math.max(1, Math.ceil(channels.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = channels.slice(safePage * pageSize, (safePage + 1) * pageSize);
+    for (const ch of slice) {
+      const suffix = ch.batches.length > 1 ? ` (${ch.batches.length})` : "";
+      kb.text(`📢 ${ch.title}${suffix}`.slice(0, 42), `ntc:ch:${ch.channelId}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `ntc:pg:ch:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `ntc:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `ntc:pg:ch:${safePage + 1}`);
+      kb.row();
+    }
+  } else {
+    const totalPages = Math.max(1, Math.ceil(batches.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = batches.slice(safePage * pageSize, (safePage + 1) * pageSize);
+    for (const b of slice) {
+      const icon = b.telegramChannelId ? "📺" : "⚪";
+      kb.text(`${icon} ${b.name}`.slice(0, 42), `ntc:b:${b.id}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `ntc:pg:b:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `ntc:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `ntc:pg:b:${safePage + 1}`);
+      kb.row();
+    }
+  }
+
+  return helpAndCancelRow(kb, "notice");
 }
 
 export function verifiedJoinDetailKeyboard(channelId: string, page: number): InlineKeyboard {
@@ -551,6 +710,102 @@ export function assignmentReminderSettingsKeyboard(enabled: boolean): InlineKeyb
       .row(),
     "new_assignment"
   );
+}
+
+export function newAssignmentPickerKeyboard(
+  batches: Batch[],
+  mode: "channel" | "batch" = "channel",
+  timerLabel = "24h / 3h",
+  page = 0,
+  pageSize = 5
+): InlineKeyboard {
+  const kb = new InlineKeyboard();
+  kb.text(mode === "channel" ? "📺 By Channel ✓" : "📺 By Channel", "asgp:mode:channel")
+    .text(mode === "batch" ? "🗂 By Batch ✓" : "🗂 By Batch", "asgp:mode:batch")
+    .row();
+
+  if (mode === "channel") {
+    const channels = groupBatchesByChannel(batches);
+    const totalPages = Math.max(1, Math.ceil(channels.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = channels.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+    for (const ch of slice) {
+      const suffix = ch.batches.length > 1 ? ` (${ch.batches.length})` : "";
+      kb.text(`📺 ${ch.title}${suffix}`.slice(0, 42), `asgp:ch:${ch.channelId}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `asgp:pg:ch:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `asgp:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `asgp:pg:ch:${safePage + 1}`);
+      kb.row();
+    }
+  } else {
+    const totalPages = Math.max(1, Math.ceil(batches.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = batches.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+    for (const b of slice) {
+      const icon = b.telegramChannelId ? "📺" : "⚪";
+      kb.text(`${icon} ${b.name}`.slice(0, 42), `asgp:b:${b.id}`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `asgp:pg:b:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `asgp:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `asgp:pg:b:${safePage + 1}`);
+      kb.row();
+    }
+  }
+
+  kb.text(`⚙️ Timers (${timerLabel})`, "asgcfg:open").row();
+  return helpAndCancelRow(kb, "new_assignment");
+}
+
+export interface MentorPingItem {
+  mentorId: string;
+  mentorName: string;
+  linked: boolean;
+  pendingCount: number;
+  openDoubts: number;
+}
+
+export function pingMentorsSelectorKeyboard(
+  mentors: MentorPingItem[],
+  selectedIds: string[],
+  page = 0,
+  hasNote = false,
+  pageSize = 5
+): InlineKeyboard {
+  const selected = new Set(selectedIds);
+  const totalPages = Math.max(1, Math.ceil(mentors.length / pageSize));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = mentors.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+  const kb = new InlineKeyboard();
+  for (const m of slice) {
+    const mark = selected.has(m.mentorId) ? "☑️" : "⬜";
+    const status = m.linked ? "📱" : "⚪";
+    kb.text(
+      `${mark} ${status} ${m.mentorName} (${m.pendingCount}L/${m.openDoubts}D)`.slice(0, 42),
+      `png:tog:${m.mentorId}`
+    ).row();
+  }
+
+  if (totalPages > 1) {
+    if (safePage > 0) kb.text("⬅️ Prev", `png:pg:${safePage - 1}`);
+    kb.text(`${safePage + 1}/${totalPages}`, `png:noop:${safePage}`);
+    if (safePage < totalPages - 1) kb.text("Next ➡️", `png:pg:${safePage + 1}`);
+    kb.row();
+  }
+
+  kb.text("Select All", "png:all")
+    .text("Clear", "png:clr")
+    .row()
+    .text(hasNote ? "💬 Edit Note ✓" : "💬 Add Note (optional)", "png:note")
+    .row()
+    .text(`📨 Ping Selected (${selected.size})`, "png:go")
+    .row();
+  return helpAndCancelRow(kb, "menu_admin");
 }
 
 export const LINK_MANAGER_PAGE_SIZE = 5;
