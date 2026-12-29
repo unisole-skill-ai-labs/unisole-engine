@@ -41,6 +41,16 @@ services:
       DATABASE_URL: postgres://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-unisole}
       # ---- Platform modules (src/platform). School module = modules/school at /api/school ----
       ENABLED_MODULES: ${ENABLED_MODULES:-school}
+      # ---- Telegram Bot module (modules/telegram-bot at /api/telegram-bot) ----
+      TELEGRAM_BOT_ENABLED: ${TELEGRAM_BOT_ENABLED:-true}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-unisole_support_prod_bot}
+      TELEGRAM_BOT_MODE: ${TELEGRAM_BOT_MODE:-webhook}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      TELEGRAM_ADMIN_IDS: ${TELEGRAM_ADMIN_IDS:-}
+      TELEGRAM_NIGHTLY_DIGEST_ENABLED: ${TELEGRAM_NIGHTLY_DIGEST_ENABLED:-true}
+      TELEGRAM_NIGHTLY_DIGEST_HOUR_IST: ${TELEGRAM_NIGHTLY_DIGEST_HOUR_IST:-23}
+      TELEGRAM_WEEKLY_REMINDER_ENABLED: ${TELEGRAM_WEEKLY_REMINDER_ENABLED:-false}
       # Same database as the engine; school tables live in their own schema.
       SCHOOL_DATABASE_URL: postgres://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-unisole}
       SCHOOL_DATABASE_SCHEMA: ${SCHOOL_DATABASE_SCHEMA:-school}
