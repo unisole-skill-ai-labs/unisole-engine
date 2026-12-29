@@ -1528,6 +1528,173 @@ export async function initializeDatabase() {
         ON "public"."assignment_doubts" ("user_id", "lesson_id", "created_at" DESC);
       CREATE INDEX IF NOT EXISTS "idx_assignment_doubts_lesson"
         ON "public"."assignment_doubts" ("lesson_id", "created_at" DESC);
+
+      CREATE TABLE IF NOT EXISTS "public"."internship_logbook_entries" (
+        "id" uuid DEFAULT gen_random_uuid() PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "pathway_id" varchar(50) NOT NULL,
+        "batch_id" varchar(50),
+        "week_number" smallint NOT NULL,
+        "entry_date" date NOT NULL,
+        "hours_completed" numeric(5, 2) NOT NULL,
+        "activity_type" varchar(24) DEFAULT 'PRACTICAL' NOT NULL,
+        "title" varchar(200),
+        "learning_outcome" text,
+        "location" varchar(200),
+        "start_time" varchar(16),
+        "end_time" varchar(16),
+        "lesson_id" varchar(50),
+        "summary" text NOT NULL,
+        "proof_url" text,
+        "status" varchar(24) DEFAULT 'DRAFT' NOT NULL,
+        "verified_by" varchar(50),
+        "verified_at" timestamp with time zone,
+        "reviewer_note" text,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_internship_logbook_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_logbook_pathway" FOREIGN KEY ("pathway_id") REFERENCES "public"."pathways"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_logbook_verified_by" FOREIGN KEY ("verified_by") REFERENCES "public"."users"("id") ON DELETE SET NULL,
+        CONSTRAINT "chk_internship_logbook_week" CHECK (week_number >= 1 AND week_number <= 52),
+        CONSTRAINT "chk_internship_logbook_hours" CHECK (hours_completed > 0 AND hours_completed <= 168),
+        CONSTRAINT "chk_internship_logbook_status" CHECK (status IN ('DRAFT', 'SUBMITTED', 'VERIFIED', 'NEEDS_REVISION'))
+      );
+      CREATE INDEX IF NOT EXISTS "idx_internship_logbook_user_pathway"
+        ON "public"."internship_logbook_entries" ("user_id", "pathway_id", "week_number", "entry_date");
+      CREATE INDEX IF NOT EXISTS "idx_internship_logbook_status"
+        ON "public"."internship_logbook_entries" ("status", "updated_at" DESC);
+      CREATE INDEX IF NOT EXISTS "idx_internship_logbook_batch"
+        ON "public"."internship_logbook_entries" ("batch_id");
+
+      ALTER TABLE "public"."internship_logbook_entries"
+        ADD COLUMN IF NOT EXISTS "activity_type" varchar(24) DEFAULT 'PRACTICAL' NOT NULL,
+        ADD COLUMN IF NOT EXISTS "title" varchar(200),
+        ADD COLUMN IF NOT EXISTS "learning_outcome" text,
+        ADD COLUMN IF NOT EXISTS "location" varchar(200),
+        ADD COLUMN IF NOT EXISTS "start_time" varchar(16),
+        ADD COLUMN IF NOT EXISTS "end_time" varchar(16),
+        ADD COLUMN IF NOT EXISTS "lesson_id" varchar(50);
+
+      CREATE TABLE IF NOT EXISTS "public"."internship_batches" (
+        "id" varchar(50) PRIMARY KEY NOT NULL,
+        "name" varchar(160) NOT NULL,
+        "grouping_level" varchar(24) DEFAULT 'PROJECT' NOT NULL,
+        "pathway_id" varchar(50),
+        "college_id" varchar(50),
+        "mentor_id" varchar(50),
+        "supervisor_id" varchar(50),
+        "capacity" smallint DEFAULT 45 NOT NULL,
+        "meeting_link" varchar(500),
+        "schedule_text" varchar(250),
+        "status" varchar(24) DEFAULT 'ACTIVE' NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_internship_batches_pathway" FOREIGN KEY ("pathway_id") REFERENCES "public"."pathways"("id") ON DELETE SET NULL,
+        CONSTRAINT "fk_internship_batches_college" FOREIGN KEY ("college_id") REFERENCES "public"."colleges"("id") ON DELETE SET NULL,
+        CONSTRAINT "fk_internship_batches_mentor" FOREIGN KEY ("mentor_id") REFERENCES "public"."users"("id") ON DELETE SET NULL,
+        CONSTRAINT "fk_internship_batches_supervisor" FOREIGN KEY ("supervisor_id") REFERENCES "public"."users"("id") ON DELETE SET NULL,
+        CONSTRAINT "chk_internship_batches_grouping" CHECK ("grouping_level" IN ('PROJECT', 'DOMAIN')),
+        CONSTRAINT "chk_internship_batches_status" CHECK ("status" IN ('DRAFT', 'ACTIVE', 'COMPLETED', 'ARCHIVED')),
+        CONSTRAINT "chk_internship_batches_capacity" CHECK ("capacity" >= 1 AND "capacity" <= 200)
+      );
+      CREATE INDEX IF NOT EXISTS "idx_internship_batches_pathway"
+        ON "public"."internship_batches" ("pathway_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_batches_college"
+        ON "public"."internship_batches" ("college_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_batches_mentor"
+        ON "public"."internship_batches" ("mentor_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_batches_supervisor"
+        ON "public"."internship_batches" ("supervisor_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_batches_status"
+        ON "public"."internship_batches" ("status");
+
+      CREATE TABLE IF NOT EXISTS "public"."internship_batch_members" (
+        "id" uuid DEFAULT gen_random_uuid() PRIMARY KEY NOT NULL,
+        "batch_id" varchar(50) NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "assigned_by" varchar(50),
+        "assigned_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_internship_batch_member" UNIQUE ("batch_id", "user_id"),
+        CONSTRAINT "fk_internship_batch_members_batch" FOREIGN KEY ("batch_id") REFERENCES "public"."internship_batches"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_batch_members_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_batch_members_assigned_by" FOREIGN KEY ("assigned_by") REFERENCES "public"."users"("id") ON DELETE SET NULL
+      );
+      CREATE INDEX IF NOT EXISTS "idx_internship_batch_members_batch"
+        ON "public"."internship_batch_members" ("batch_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_batch_members_user"
+        ON "public"."internship_batch_members" ("user_id");
+
+      CREATE TABLE IF NOT EXISTS "public"."internship_reports" (
+        "id" uuid DEFAULT gen_random_uuid() PRIMARY KEY NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "pathway_id" varchar(50) NOT NULL,
+        "batch_id" varchar(50),
+        "report_title" varchar(250),
+        "work_profile" text,
+        "learning_summary" text,
+        "challenges_faced" text,
+        "draft_file_url" varchar(1000),
+        "status" varchar(24) DEFAULT 'DRAFT' NOT NULL,
+        "report_marks" numeric(5, 2),
+        "viva_marks" numeric(5, 2),
+        "external_mentor_marks" numeric(5, 2),
+        "total_marks" numeric(5, 2),
+        "reviewer_note" text,
+        "evaluated_by" varchar(50),
+        "evaluated_at" timestamp with time zone,
+        "submitted_at" timestamp with time zone,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "uq_internship_reports_user_pathway" UNIQUE ("user_id", "pathway_id"),
+        CONSTRAINT "fk_internship_reports_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_reports_pathway" FOREIGN KEY ("pathway_id") REFERENCES "public"."pathways"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_internship_reports_evaluated_by" FOREIGN KEY ("evaluated_by") REFERENCES "public"."users"("id") ON DELETE SET NULL,
+        CONSTRAINT "chk_internship_reports_status" CHECK ("status" IN ('DRAFT', 'SUBMITTED', 'NEEDS_REVISION', 'APPROVED')),
+        CONSTRAINT "chk_internship_reports_report_marks" CHECK ("report_marks" IS NULL OR ("report_marks" >= 0 AND "report_marks" <= 50)),
+        CONSTRAINT "chk_internship_reports_viva_marks" CHECK ("viva_marks" IS NULL OR ("viva_marks" >= 0 AND "viva_marks" <= 50)),
+        CONSTRAINT "chk_internship_reports_external_marks" CHECK ("external_mentor_marks" IS NULL OR ("external_mentor_marks" >= 0 AND "external_mentor_marks" <= 100)),
+        CONSTRAINT "chk_internship_reports_total_marks" CHECK ("total_marks" IS NULL OR ("total_marks" >= 0 AND "total_marks" <= 100))
+      );
+      CREATE INDEX IF NOT EXISTS "idx_internship_reports_status"
+        ON "public"."internship_reports" ("status");
+      CREATE INDEX IF NOT EXISTS "idx_internship_reports_pathway"
+        ON "public"."internship_reports" ("pathway_id");
+      CREATE INDEX IF NOT EXISTS "idx_internship_reports_batch"
+        ON "public"."internship_reports" ("batch_id");
+    `);
+
+    await execSqlSafe("notices_tables", `
+      CREATE TABLE IF NOT EXISTS "public"."notices" (
+        "id" varchar(64) PRIMARY KEY NOT NULL,
+        "sender_id" varchar(50) NOT NULL,
+        "sender_role" varchar(32) NOT NULL,
+        "title" varchar(200) NOT NULL,
+        "body" text NOT NULL,
+        "priority" varchar(16) DEFAULT 'NORMAL' NOT NULL,
+        "target_roles" text[] NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "fk_notices_sender" FOREIGN KEY ("sender_id") REFERENCES "public"."users"("id") ON DELETE CASCADE,
+        CONSTRAINT "chk_notices_priority" CHECK ("priority" IN ('NORMAL', 'IMPORTANT', 'URGENT'))
+      );
+      CREATE INDEX IF NOT EXISTS "idx_notices_sender_created"
+        ON "public"."notices" ("sender_id", "created_at");
+      CREATE INDEX IF NOT EXISTS "idx_notices_active_created"
+        ON "public"."notices" ("is_active", "created_at");
+      CREATE INDEX IF NOT EXISTS "idx_notices_target_roles_gin"
+        ON "public"."notices" USING gin ("target_roles");
+
+      CREATE TABLE IF NOT EXISTS "public"."notice_reads" (
+        "notice_id" varchar(64) NOT NULL,
+        "user_id" varchar(50) NOT NULL,
+        "read_at" timestamp with time zone DEFAULT now() NOT NULL,
+        CONSTRAINT "pk_notice_reads" PRIMARY KEY ("notice_id", "user_id"),
+        CONSTRAINT "fk_notice_reads_notice" FOREIGN KEY ("notice_id") REFERENCES "public"."notices"("id") ON DELETE CASCADE,
+        CONSTRAINT "fk_notice_reads_user" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "idx_notice_reads_user"
+        ON "public"."notice_reads" ("user_id");
     `);
 
     await seedProgramsAndStreams();

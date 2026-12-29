@@ -21,6 +21,11 @@ const factories: Record<string, ModuleFactory> = {
     const school = require("@unisole/school") as typeof import("@unisole/school");
     return school.createSchoolModule({ hosted: true, basePath: "/api/school" }) as unknown as PlatformModule;
   },
+  "telegram-bot": () => {
+    // Lazy require: only loaded when ENABLED_MODULES includes "telegram-bot".
+    const tg = require("@unisole/telegram-bot") as typeof import("@unisole/telegram-bot");
+    return tg.createTelegramBotModule({ hosted: true, basePath: "/api/telegram-bot" }) as unknown as PlatformModule;
+  },
 };
 
 export const DEFAULT_ENABLED_MODULES = "school";
