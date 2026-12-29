@@ -28,6 +28,7 @@ import { HELP_GUIDES } from "./help";
 import {
   activityPartKeyboard,
   assignmentReminderSettingsKeyboard,
+  batchExcelPickerKeyboard,
   batchPickerKeyboard,
   broadcastConfirmKeyboard,
   broadcastSelectorKeyboard,
@@ -35,6 +36,7 @@ import {
   classRemindChannelKeyboard,
   classRemindDaysKeyboard,
   classRemindDetailKeyboard,
+  demoStudentMenuKeyboard,
   groupBatchesByChannel,
   helpAndCancelRow,
   LINK_MANAGER_PAGE_SIZE,
@@ -42,8 +44,12 @@ import {
   linkManagerKeyboard,
   linkUnlinkConfirmKeyboard,
   mainMenuKeyboard,
+  mentorNoticePickerKeyboard,
+  newAssignmentPickerKeyboard,
   oneTimeInviteChannelKeyboard,
+  pingMentorsSelectorKeyboard,
   quickHoursKeyboard,
+  type MentorPingItem,
   removeBatchPickerKeyboard,
   removeReplyKeyboard,
   removeStudentConfirmKeyboard,
@@ -55,6 +61,7 @@ import {
   userPickerKeyboard,
   verifiedJoinChannelKeyboard,
   verifiedJoinDetailKeyboard,
+  verifiedJoinMultiSelectKeyboard,
   weekPickerKeyboard,
   weeklyNudgeDayKeyboard,
   weeklyNudgeSettingsKeyboard,
@@ -87,6 +94,15 @@ function displayProof(proofUrl: string | null): string {
 export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): Bot<MyContext> {
   const bot = new Bot<MyContext>(config.botToken);
   bot.use(session({ initial: createInitialSession }));
+  // Ignore stale slash commands older than 30 seconds (e.g. if server was offline / lagged).
+  bot.use(async (ctx, next) => {
+    const txt = ctx.message?.text;
+    const msgDate = ctx.message?.date;
+    if (txt && txt.startsWith("/") && msgDate && Date.now() / 1000 - msgDate > 30) {
+      return;
+    }
+    await next();
+  });
 
   async function resolveUser(ctx: MyContext): Promise<BotUser | null> {
     const tgId = ctx.from?.id;
@@ -110,18 +126,30 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
     return null;
   }
 
+  function scopedReviewer(ctx: MyContext, user: BotUser): BotUser {
+    if (user.role === "ADMIN" && ctx.session.adminViewMode === "MENTOR") {
+      return { ...user, role: "MENTOR" };
+    }
+    return user;
+  }
+
   async function sendHomeMenu(ctx: MyContext, user: BotUser, prefix?: string) {
     ctx.session.flow = { kind: "idle" };
     const header = prefix ? `${prefix}\n\n` : "";
+    const inMentorView = user.role === "ADMIN" && ctx.session.adminViewMode === "MENTOR";
     const roleLabel =
-      user.role === "ADMIN"
+      inMentorView
+        ? "Mentor Workspace (Admin View)"
+        : user.role === "ADMIN"
         ? "Admin Command Center"
         : user.role === "MENTOR"
         ? "Mentor Workspace"
         : "Student Menu";
     await ctx.reply(
-      `${header}<b>${roleLabel}</b>\nLogged in as: <b>${escHtml(user.name)}</b> (${user.role})`,
-      { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) }
+      `${header}<b>${roleLabel}</b>\nLogged in as: <b>${escHtml(user.name)}</b> (${
+        inMentorView ? "ADMIN → Mentor View" : user.role
+      })`,
+      { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode) }
     );
   }
 
@@ -436,53 +464,294 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
     await sendHomeMenu(ctx, user);
   }
 
-  async function showReviewQueue(ctx: MyContext, user: BotUser) {
+  async function buildGroupedQueue(user: BotUser) {
     const pending = await adapter.listPendingLogbooksForReviewer(user);
-    if (pending.length === 0) {
-      await ctx.reply("🎉 No pending logbook entries right now.", {
-        reply_markup: mainMenuKeyboard(user.role),
-      });
+    const ops = await adapter.getOpsSummary();
+    const batchMap = new Map(ops.batches.map((h) => [h.batch.id, h]));
+
+    const map = new Map<
+      string,
+      {
+        key: string;
+        channelTitle: string;
+        mentorNames: Set<string>;
+        entries: typeof pending;
+      }
+    >();
+
+    for (const e of pending) {
+      const h = e.batchId ? batchMap.get(e.batchId) : undefined;
+      const key = h?.batch.telegramChannelId || e.batchId || "unassigned";
+      const channelTitle = h?.batch.telegramChannelTitle
+        ? h.batch.telegramChannelTitle
+        : h?.batch.name
+        ? `${h.batch.name} (no channel)`
+        : "Unassigned Batch";
+      const group = map.get(key) || {
+        key,
+        channelTitle,
+        mentorNames: new Set<string>(),
+        entries: [],
+      };
+      if (h?.mentorName) group.mentorNames.add(h.mentorName);
+      group.entries.push(e);
+      map.set(key, group);
+    }
+
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      mentorLabel: Array.from(g.mentorNames).join(", ") || "Unassigned",
+    }));
+  }
+
+  async function renderQueueChannelList(ctx: MyContext, user: BotUser, page = 0, edit = false) {
+    const groups = await buildGroupedQueue(user);
+    if (groups.length === 0) {
+      const msg = "🎉 No pending logbook entries right now.";
+      if (edit) {
+        await ctx.editMessageText(msg).catch(() => {});
+        await sendHomeMenu(ctx, user);
+      } else {
+        await ctx.reply(msg, { reply_markup: mainMenuKeyboard(user.role) });
+      }
       return;
     }
-    const slice = pending.slice(0, 8);
-    await ctx.reply(
-      `⏳ Showing <b>${slice.length}</b> of <b>${pending.length}</b> pending logbook entries:`,
-      { parse_mode: "HTML" }
-    );
-    for (const e of slice) {
-      const stu = await adapter.findUserById(e.userId);
-      const batch = e.batchId ? await adapter.getBatchById(e.batchId) : undefined;
-      const kb = new InlineKeyboard()
-        .text("✅ Verify", `vfy:ok:${e.id}`)
-        .text("⚠️ Needs Revision", `vfy:rev:${e.id}`);
-      await ctx.reply(
-        `👤 <b>${escHtml(stu?.name || e.userId)}</b>${batch ? ` · ${escHtml(batch.name)}` : ""}\n📌 <b>${PART_LABELS[e.activityType]}</b> · <b>${e.hoursCompleted}h</b> · W${e.weekNumber} (${e.entryDate})\n📝 ${escHtml(e.summary)}${
-          e.proofUrl ? `\n🔗 ${escHtml(displayProof(e.proofUrl))}` : ""
-        }`,
-        { parse_mode: "HTML", reply_markup: kb }
+
+    const pageSize = 5;
+    const totalPages = Math.max(1, Math.ceil(groups.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = groups.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+    const totalPending = groups.reduce((s, g) => s + g.entries.length, 0);
+    const lines = [
+      `<b>⏳ Pending Logbook Queue</b> (${totalPending} total across ${groups.length} channel${groups.length === 1 ? "" : "s"})`,
+      `<i>Pick a channel to review entries one by one:</i>`,
+      ``,
+    ];
+    const kb = new InlineKeyboard();
+    for (const g of slice) {
+      lines.push(
+        `• <b>${escHtml(g.channelTitle)}</b> — <b>${g.entries.length}</b> pending\n  └ Mentor: ${escHtml(g.mentorLabel)}`
       );
+      kb.text(`📺 ${g.channelTitle} (${g.entries.length})`.slice(0, 42), `revq:ch:${g.key}:0`).row();
     }
-    await sendHomeMenu(ctx, user);
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `revq:pg:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `revq:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `revq:pg:${safePage + 1}`);
+      kb.row();
+    }
+    kb.text("🏠 Main Menu", "flow:cancel");
+
+    if (edit) {
+      await ctx.editMessageText(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb }).catch(() => {});
+    } else {
+      await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb });
+    }
+  }
+
+  async function renderQueueItem(ctx: MyContext, user: BotUser, chKey: string, index = 0) {
+    const groups = await buildGroupedQueue(user);
+    const group = groups.find((g) => g.key === chKey);
+    if (!group || group.entries.length === 0) {
+      await renderQueueChannelList(ctx, user, 0, true);
+      return;
+    }
+    const safeIdx = Math.max(0, Math.min(index, group.entries.length - 1));
+    const e = group.entries[safeIdx];
+    const stu = await adapter.findUserById(e.userId);
+    const batch = e.batchId ? await adapter.getBatchById(e.batchId) : undefined;
+
+    const kb = new InlineKeyboard()
+      .text("✅ Verify", `vfy:ok:${e.id}`)
+      .text("⚠️ Needs Revision", `vfy:rev:${e.id}`)
+      .row();
+    if (group.entries.length > 1) {
+      if (safeIdx > 0) kb.text("⬅️ Prev", `revq:ch:${chKey}:${safeIdx - 1}`);
+      kb.text(`${safeIdx + 1}/${group.entries.length}`, `revq:noop:${safeIdx}`);
+      if (safeIdx < group.entries.length - 1) kb.text("Next ➡️", `revq:ch:${chKey}:${safeIdx + 1}`);
+      kb.row();
+    }
+    kb.text("⬅️ All Channels", "revq:pg:0").text("🏠 Menu", "flow:cancel");
+
+    const text = [
+      `<b>⏳ ${escHtml(group.channelTitle)}</b> (${safeIdx + 1}/${group.entries.length})`,
+      `<i>Mentor: ${escHtml(group.mentorLabel)} · Reviewing as: ${escHtml(user.name)}</i>`,
+      ``,
+      `👤 <b>${escHtml(stu?.name || e.userId)}</b>${batch ? ` · ${escHtml(batch.name)}` : ""}`,
+      `📌 <b>${PART_LABELS[e.activityType]}</b> · <b>${e.hoursCompleted}h</b> · W${e.weekNumber} (${e.entryDate})`,
+      `📝 ${escHtml(e.summary)}`,
+      ...(e.proofUrl ? [`🔗 ${escHtml(displayProof(e.proofUrl))}`] : []),
+    ].join("\n");
+
+    await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: kb }).catch(async () => {
+      await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+    });
+  }
+
+  async function showReviewQueue(ctx: MyContext, user: BotUser) {
+    await renderQueueChannelList(ctx, user, 0, false);
+  }
+
+  async function buildGroupedDoubts(user: BotUser) {
+    const doubts = await adapter.listOpenDoubtsForReviewer(user);
+    const ops = await adapter.getOpsSummary();
+    const batchMap = new Map(ops.batches.map((h) => [h.batch.id, h]));
+
+    const map = new Map<
+      string,
+      {
+        key: string;
+        channelTitle: string;
+        mentorNames: Set<string>;
+        doubts: typeof doubts;
+      }
+    >();
+
+    for (const d of doubts) {
+      const h = d.batchId ? batchMap.get(d.batchId) : undefined;
+      const key = h?.batch.telegramChannelId || d.batchId || "unassigned";
+      const channelTitle = h?.batch.telegramChannelTitle
+        ? h.batch.telegramChannelTitle
+        : h?.batch.name
+        ? `${h.batch.name} (no channel)`
+        : "General / Unassigned";
+      const group = map.get(key) || {
+        key,
+        channelTitle,
+        mentorNames: new Set<string>(),
+        doubts: [],
+      };
+      if (h?.mentorName) group.mentorNames.add(h.mentorName);
+      group.doubts.push(d);
+      map.set(key, group);
+    }
+
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      mentorLabel: Array.from(g.mentorNames).join(", ") || "Unassigned",
+    }));
+  }
+
+  async function renderDoubtsChannelList(ctx: MyContext, user: BotUser, page = 0, edit = false) {
+    const groups = await buildGroupedDoubts(user);
+    if (groups.length === 0) {
+      const msg = "✨ No open doubts right now.";
+      if (edit) {
+        await ctx.editMessageText(msg).catch(() => {});
+        await sendHomeMenu(ctx, user);
+      } else {
+        await ctx.reply(msg, { reply_markup: mainMenuKeyboard(user.role) });
+      }
+      return;
+    }
+
+    const pageSize = 5;
+    const totalPages = Math.max(1, Math.ceil(groups.length / pageSize));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = groups.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+    const totalDoubts = groups.reduce((s, g) => s + g.doubts.length, 0);
+    const lines = [
+      `<b>❓ Open Doubts</b> (${totalDoubts} total across ${groups.length} channel${groups.length === 1 ? "" : "s"})`,
+      `<i>Pick a channel to answer doubts one by one:</i>`,
+      ``,
+    ];
+    const kb = new InlineKeyboard();
+    for (const g of slice) {
+      lines.push(
+        `• <b>${escHtml(g.channelTitle)}</b> — <b>${g.doubts.length}</b> open\n  └ Mentor: ${escHtml(g.mentorLabel)}`
+      );
+      kb.text(`📺 ${g.channelTitle} (${g.doubts.length})`.slice(0, 42), `revd:ch:${g.key}:0`).row();
+    }
+    if (totalPages > 1) {
+      if (safePage > 0) kb.text("⬅️ Prev", `revd:pg:${safePage - 1}`);
+      kb.text(`${safePage + 1}/${totalPages}`, `revd:noop:${safePage}`);
+      if (safePage < totalPages - 1) kb.text("Next ➡️", `revd:pg:${safePage + 1}`);
+      kb.row();
+    }
+    kb.text("🏠 Main Menu", "flow:cancel");
+
+    if (edit) {
+      await ctx.editMessageText(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb }).catch(() => {});
+    } else {
+      await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb });
+    }
+  }
+
+  async function renderDoubtItem(ctx: MyContext, user: BotUser, chKey: string, index = 0) {
+    const groups = await buildGroupedDoubts(user);
+    const group = groups.find((g) => g.key === chKey);
+    if (!group || group.doubts.length === 0) {
+      await renderDoubtsChannelList(ctx, user, 0, true);
+      return;
+    }
+    const safeIdx = Math.max(0, Math.min(index, group.doubts.length - 1));
+    const d = group.doubts[safeIdx];
+    const stu = await adapter.findUserById(d.studentId);
+    const src = d.source === "discussion" ? " · <i>#doubt group</i>" : "";
+
+    const kb = new InlineKeyboard()
+      .text("💬 Reply (Text / Voice / Photo)", `dbt:reply:${d.id}`)
+      .row();
+    if (group.doubts.length > 1) {
+      if (safeIdx > 0) kb.text("⬅️ Prev", `revd:ch:${chKey}:${safeIdx - 1}`);
+      kb.text(`${safeIdx + 1}/${group.doubts.length}`, `revd:noop:${safeIdx}`);
+      if (safeIdx < group.doubts.length - 1) kb.text("Next ➡️", `revd:ch:${chKey}:${safeIdx + 1}`);
+      kb.row();
+    }
+    kb.text("⬅️ All Channels", "revd:pg:0").text("🏠 Menu", "flow:cancel");
+
+    const text = [
+      `<b>❓ ${escHtml(group.channelTitle)}</b> (${safeIdx + 1}/${group.doubts.length})`,
+      `<i>Mentor: ${escHtml(group.mentorLabel)} · Replying as: ${escHtml(user.name)}</i>`,
+      ``,
+      `👤 <b>${escHtml(stu?.name || d.studentId)}</b>${src}`,
+      ``,
+      escHtml(d.text),
+    ].join("\n");
+
+    await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: kb }).catch(async () => {
+      await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+    });
   }
 
   async function showOpenDoubts(ctx: MyContext, user: BotUser) {
-    const doubts = await adapter.listOpenDoubtsForReviewer(user);
-    if (doubts.length === 0) {
-      await ctx.reply("✨ No open doubts right now.", {
-        reply_markup: mainMenuKeyboard(user.role),
+    await renderDoubtsChannelList(ctx, user, 0, false);
+  }
+
+  async function buildMentorPingData() {
+    const ops = await adapter.getOpsSummary();
+    const mentorItems: Array<
+      MentorPingItem & {
+        channels: Array<{ channelLabel: string; pending: number; doubts: number }>;
+      }
+    > = [];
+
+    for (const m of ops.mentorBacklog) {
+      if (m.pendingCount === 0 && m.openDoubts === 0) continue;
+      const mentor = await adapter.findUserById(m.mentorId);
+      const mBatches = ops.batches.filter((h) => h.batch.mentorId === m.mentorId);
+      const chMap = new Map<string, { channelLabel: string; pending: number; doubts: number }>();
+      for (const h of mBatches) {
+        const chLabel = h.batch.telegramChannelTitle
+          ? `${h.batch.telegramChannelTitle}`
+          : `${h.batch.name} (no channel)`;
+        const prev = chMap.get(chLabel) || { channelLabel: chLabel, pending: 0, doubts: 0 };
+        prev.pending += h.pendingLogbooks;
+        prev.doubts += h.openDoubts;
+        chMap.set(chLabel, prev);
+      }
+      mentorItems.push({
+        mentorId: m.mentorId,
+        mentorName: m.mentorName,
+        linked: Boolean(mentor?.telegramChatId),
+        pendingCount: m.pendingCount,
+        openDoubts: m.openDoubts,
+        channels: Array.from(chMap.values()),
       });
-      return;
     }
-    for (const d of doubts.slice(0, 8)) {
-      const stu = await adapter.findUserById(d.studentId);
-      const src = d.source === "discussion" ? " · <i>#doubt group</i>" : "";
-      const kb = new InlineKeyboard().text("💬 Reply (Text / Voice / Photo)", `dbt:reply:${d.id}`);
-      await ctx.reply(
-        `❓ <b>Doubt from ${escHtml(stu?.name || d.studentId)}</b>${src}\n\n${escHtml(d.text)}`,
-        { parse_mode: "HTML", reply_markup: kb }
-      );
-    }
-    await sendHomeMenu(ctx, user);
+    return mentorItems;
   }
 
   async function processBulkCsv(ctx: MyContext, admin: BotUser, batchId: string, csvText: string) {
@@ -618,6 +887,7 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
   });
 
   bot.command("logout", async (ctx) => {
+    ctx.session.adminViewMode = "ADMIN";
     if (ctx.chat.type !== "private" || !ctx.from) return;
     ctx.session.flow = { kind: "idle" };
     const unlinked = await adapter.unlinkTelegramById(ctx.from.id);
@@ -696,6 +966,24 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
     if (!user) return;
     if (user.role === "STUDENT") await showStudentProgress(ctx, user);
     else await showOpsDashboard(ctx);
+  });
+
+  bot.command("clean", async (ctx) => {
+    if (ctx.chat.type !== "private") return;
+    const user = await requireLinkedUser(ctx);
+    if (!user) return;
+    ctx.session.flow = { kind: "idle" };
+    // Best-effort cleanup of recent tracked temporary prompt/menu messages (never deletes files/links).
+    const chatId = ctx.chat.id;
+    const toDelete = ctx.session.cleanableMessageIds.slice(-25);
+    ctx.session.cleanableMessageIds = [];
+    for (const mid of toDelete) {
+      await bot.api.deleteMessage(chatId, mid).catch(() => {});
+    }
+    if (ctx.message?.message_id) {
+      await bot.api.deleteMessage(chatId, ctx.message.message_id).catch(() => {});
+    }
+    await sendHomeMenu(ctx, user, "🧹 Chat cleaned! (Important files, PDFs & links are kept safe.)");
   });
 
   // ── Channel & Discussion Listeners ───────────────────────────────────────
@@ -820,8 +1108,85 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
   });
 
   // ── Inline Callbacks ─────────────────────────────────────────────────────
+  const actionCooldowns = new Map<string, number>();
+  const ACTION_COOLDOWN_MS = 15_000;
+  const isNavOrToggleCallback = (cb: string): boolean => {
+    if (
+      cb === "flow:cancel" ||
+      cb === "mode:mentor" ||
+      cb === "mode:admin" ||
+      cb === "demo:student" ||
+      cb.startsWith("demostu:") ||
+      cb.startsWith("help:") ||
+      cb.includes("noop") ||
+      cb.includes(":pg:") ||
+      cb.includes(":mode:") ||
+      cb.includes(":tog:") ||
+      cb.includes(":toggle:") ||
+      cb.includes(":d:") ||
+      cb.startsWith("revq:") ||
+      cb.startsWith("revd:") ||
+      cb.startsWith("lnkv:") ||
+      cb.startsWith("lnkpg:") ||
+      cb.startsWith("vjpg:") ||
+      cb.startsWith("invpg:") ||
+      cb.startsWith("rmpg:") ||
+      cb.startsWith("rmspg:") ||
+      cb.startsWith("bcast:ch:") ||
+      cb.startsWith("bcast:all") ||
+      cb.startsWith("bcast:none") ||
+      cb.startsWith("bcast:pin") ||
+      cb.startsWith("unlk:sel:") ||
+      cb.startsWith("unlk:sall") ||
+      cb.startsWith("unlk:clr") ||
+      cb.startsWith("png:all") ||
+      cb.startsWith("png:clr") ||
+      cb.startsWith("vjm:open") ||
+      cb.startsWith("vjm:all") ||
+      cb.startsWith("vjm:clr") ||
+      cb.startsWith("crmd:ch:") ||
+      cb.startsWith("crmd:days:") ||
+      cb.startsWith("wn:open") ||
+      cb.startsWith("wn:day") ||
+      cb.startsWith("asgcfg:open") ||
+      cb.startsWith("ntc:mode:") ||
+      cb.startsWith("ntc:pg:") ||
+      cb.startsWith("xls:mode:") ||
+      cb.startsWith("xls:pg:") ||
+      cb.startsWith("asgp:mode:") ||
+      cb.startsWith("asgp:pg:")
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   bot.on("callback_query:data", async (ctx) => {
     const data = ctx.callbackQuery.data;
+    const fromId = ctx.from?.id;
+    if (fromId && !isNavOrToggleCallback(data)) {
+      const key = `${fromId}:${data}`;
+      const now = Date.now();
+      const last = actionCooldowns.get(key) || 0;
+      const elapsed = now - last;
+      if (elapsed < ACTION_COOLDOWN_MS) {
+        const waitSec = Math.ceil((ACTION_COOLDOWN_MS - elapsed) / 1000);
+        await ctx
+          .answerCallbackQuery({
+            text: `⏳ Please wait ${waitSec}s before tapping this again.`,
+            show_alert: false,
+          })
+          .catch(() => {});
+        return;
+      }
+      actionCooldowns.set(key, now);
+      // Simple memory cap
+      if (actionCooldowns.size > 2000) {
+        for (const [k, ts] of actionCooldowns.entries()) {
+          if (now - ts > ACTION_COOLDOWN_MS * 2) actionCooldowns.delete(k);
+        }
+      }
+    }
     await ctx.answerCallbackQuery().catch(() => {});
 
     // Contextual Help (never interrupts or cancels current flow!)
@@ -1009,28 +1374,168 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
     }
 
     // ── Mentor / Admin Review Actions ──────────────────────────────────────
-    if (data === "rev:queue" && (user.role === "MENTOR" || user.role === "ADMIN")) return showReviewQueue(ctx, user);
-    if (data === "rev:doubts" && (user.role === "MENTOR" || user.role === "ADMIN")) return showOpenDoubts(ctx, user);
+    if ((data === "mode:mentor" || data === "mode:admin") && user.role === "ADMIN") {
+      ctx.session.adminViewMode = data === "mode:mentor" ? "MENTOR" : "ADMIN";
+      await sendHomeMenu(
+        ctx,
+        user,
+        data === "mode:mentor"
+          ? "👨‍🏫 Switched to <b>Mentor View</b> — showing only batches assigned to you."
+          : "🛰 Switched back to <b>Admin Command Center</b>."
+      );
+      return;
+    }
+
+    if (data === "demo:student" && user.role === "ADMIN") {
+      await ctx.reply(
+        `<b>👀 Student Menu [DEMO PREVIEW]</b>\n<i>Read-only preview with sample data — no real database records are touched. Tap any button below to preview what a student sees:</i>`,
+        { parse_mode: "HTML", reply_markup: demoStudentMenuKeyboard() }
+      );
+      return;
+    }
+    if (data.startsWith("demostu:") && user.role === "ADMIN") {
+      const sub = data.slice(8);
+      const previews: Record<string, string> = {
+        log: `<b>[DEMO PREVIEW] 📝 Log Hours (5 Steps)</b>\n\n1. Pick category: Part A Theory (30h) / Part B Practical (30h) / Part C Field Work (60h)\n2. Pick Week (W1–W8 or custom)\n3. Pick Hours (1h–6h or decimal)\n4. Write short summary\n5. Attach Photo / PDF / Link (or Skip)`,
+        progress: `<b>[DEMO PREVIEW] 📊 My Progress</b>\n\nStudent: <b>Aarav Sharma (Sample)</b>\nTotal Verified: <b>36h / 120h</b> (84h remaining)\nAttendance: <b>88%</b>\n\n• Part A Theory: ████░░░░ 15h / 30h\n• Part B Practical: ███░░░░░ 12h / 30h\n• Part C Field Work: █░░░░░░░ 9h / 60h`,
+        entries: `<b>[DEMO PREVIEW] ↩️ My Entries</b>\n\n• W3 · Practical · <b>2h</b> — Pending review\n  <i>Built REST endpoint &amp; tested with Postman.</i>\n  (Students can tap <b>Revoke</b> on unverified entries.)`,
+        assignments: `<b>[DEMO PREVIEW] 📋 Assignments</b>\n\n• <b>Week 4 Prompt Lab</b> — Due in 2d\n  Tap <b>Mark Submitted</b> to paste a link or note.`,
+        pdf: `<b>[DEMO PREVIEW] 📄 Download PDF</b>\n\nGenerates the student's official <b>NEP 2020 Digital Logbook PDF</b> (same format as the LMS) directly from verified PostgreSQL records.`,
+        doubt: `<b>[DEMO PREVIEW] 💬 Ask Mentor</b>\n\nStudent types a question → forwarded straight to their assigned mentor's inbox. Mentor replies via text, voice note, photo, or PDF.`,
+        mydoubts: `<b>[DEMO PREVIEW] 🗂 My Doubts</b>\n\n• <b>Open:</b> "How do I deploy my Flask app?"\n• <b>Answered:</b> "What is the Part C target?" → <i>60 hours of real project/field work.</i>`,
+        batch: `<b>[DEMO PREVIEW] 📢 My Batch Info</b>\n\nBatch: <b>Sample Batch 2026-A (120h)</b>\nMentor: <b>Dr. Sample Mentor</b>\nSchedule: <b>Mon, Wed, Fri · 6:00 PM IST</b>`,
+        faq: `<b>[DEMO PREVIEW] 💡 Quick FAQ</b>\n\nInstant answers for 30/30/60 split, proof uploads, logbook PDF, class schedule, and revoking unverified entries.`,
+      };
+      await ctx
+        .editMessageText(
+          previews[sub] || previews.progress,
+          { parse_mode: "HTML", reply_markup: demoStudentMenuKeyboard() }
+        )
+        .catch(() => {});
+      return;
+    }
+
+    if (data === "rev:queue" && (user.role === "MENTOR" || user.role === "ADMIN")) return showReviewQueue(ctx, scopedReviewer(ctx, user));
+    if (data === "rev:doubts" && (user.role === "MENTOR" || user.role === "ADMIN")) return showOpenDoubts(ctx, scopedReviewer(ctx, user));
+    if (data.startsWith("revq:noop:") || data.startsWith("revd:noop:")) return;
+    if (data.startsWith("revq:pg:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const page = Number.parseInt(data.slice(8) || "0", 10) || 0;
+      await renderQueueChannelList(ctx, scopedReviewer(ctx, user), page, true);
+      return;
+    }
+    if (data.startsWith("revq:ch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const chKey = parts[2];
+      const idx = Number.parseInt(parts[3] || "0", 10) || 0;
+      await renderQueueItem(ctx, scopedReviewer(ctx, user), chKey, idx);
+      return;
+    }
+    if (data.startsWith("revd:pg:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const page = Number.parseInt(data.slice(8) || "0", 10) || 0;
+      await renderDoubtsChannelList(ctx, scopedReviewer(ctx, user), page, true);
+      return;
+    }
+    if (data.startsWith("revd:ch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const chKey = parts[2];
+      const idx = Number.parseInt(parts[3] || "0", 10) || 0;
+      await renderDoubtItem(ctx, scopedReviewer(ctx, user), chKey, idx);
+      return;
+    }
     if (data === "rev:batches" && (user.role === "MENTOR" || user.role === "ADMIN")) {
-      const batches = await adapter.listBatchesForUser(user);
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
       if (batches.length === 0) {
-        await ctx.reply("No assigned batches found.");
+        await ctx.reply("No assigned batches found.", {
+          reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+        });
         return;
       }
       const lines = await Promise.all(
         batches.map(async (b) => {
           const h = await adapter.getBatchHealth(b.id);
-          return `${b.telegramChannelId ? "📺" : "⚪"} <b>${escHtml(b.name)}</b>\n   Students: ${h?.studentCount ?? 0} · Pending: ${h?.pendingLogbooks ?? 0} · Doubts: ${h?.openDoubts ?? 0} · Due: ${h?.upcomingAssignments ?? 0} · Verified: ${h?.verifiedHours ?? 0}h`;
+          const chLine = b.telegramChannelId
+            ? `📺 ${escHtml(b.telegramChannelTitle || b.telegramChannelId)}`
+            : `⚪ No channel linked`;
+          const joinLine = b.joinRequestLink ? ` · 🔐 Join link ready` : ``;
+          return `<b>${escHtml(b.name)}</b>\n   ${chLine}${joinLine}\n   Students: ${h?.studentCount ?? 0} · Pending: ${h?.pendingLogbooks ?? 0} · Doubts: ${h?.openDoubts ?? 0} · Verified: ${h?.verifiedHours ?? 0}h`;
         })
       );
-      await ctx.reply(lines.join("\n\n"), { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) });
+      await ctx.reply(lines.join("\n\n"), {
+        parse_mode: "HTML",
+        reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+      });
       return;
     }
     if (data === "rev:notice" && (user.role === "MENTOR" || user.role === "ADMIN")) {
-      const batches = await adapter.listBatchesForUser(user);
-      await ctx.reply("📢 Select which batch channel to post the notice to:", {
-        reply_markup: batchPickerKeyboard(batches, "ntcbatch", "notice"),
-      });
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      if (batches.length === 0) {
+        await ctx.reply("No assigned batches found.", {
+          reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+        });
+        return;
+      }
+      const hasLinked = groupBatchesByChannel(batches).length > 0;
+      const mode: "channel" | "batch" = hasLinked ? "channel" : "batch";
+      await ctx.reply(
+        mode === "channel"
+          ? "📢 <b>Post Notice</b> — Pick a channel (default) or switch to <b>By Batch</b>:"
+          : "📢 <b>Post Notice</b> — Pick a batch:",
+        {
+          parse_mode: "HTML",
+          reply_markup: mentorNoticePickerKeyboard(batches, mode, 0),
+        }
+      );
+      return;
+    }
+    if (data.startsWith("ntc:noop:") && (user.role === "MENTOR" || user.role === "ADMIN")) return;
+    if (
+      (data === "ntc:mode:channel" || data === "ntc:mode:batch" || data.startsWith("ntc:pg:")) &&
+      (user.role === "MENTOR" || user.role === "ADMIN")
+    ) {
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      let mode: "channel" | "batch" = "channel";
+      let page = 0;
+      if (data === "ntc:mode:batch") mode = "batch";
+      else if (data === "ntc:mode:channel") mode = "channel";
+      else {
+        const parts = data.split(":");
+        mode = parts[2] === "b" ? "batch" : "channel";
+        page = Number.parseInt(parts[3] || "0", 10) || 0;
+      }
+      await ctx
+        .editMessageText(
+          mode === "channel"
+            ? "📢 <b>Post Notice</b> — Pick a channel (default) or switch to <b>By Batch</b>:"
+            : "📢 <b>Post Notice</b> — Pick a batch:",
+          {
+            parse_mode: "HTML",
+            reply_markup: mentorNoticePickerKeyboard(batches, mode, page),
+          }
+        )
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("ntc:ch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const channelId = data.slice(7);
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      ctx.session.flow = { kind: "notice_text", batchIds: ch.batches.map((b) => b.id), pin: false };
+      await ctx.reply(
+        `✍️ Notice for <b>${escHtml(ch.title)}</b> — send as:\n<code>Title | Message body</code>`,
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("notice") }
+      );
+      return;
+    }
+    if (data.startsWith("ntc:b:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const batchId = data.slice(6);
+      const batch = await adapter.getBatchById(batchId);
+      if (!batch) return;
+      ctx.session.flow = { kind: "notice_text", batchIds: [batch.id], pin: false };
+      await ctx.reply(
+        `✍️ Notice for <b>${escHtml(batch.name)}</b> — send as:\n<code>Title | Message body</code>`,
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("notice") }
+      );
       return;
     }
     if (data.startsWith("ntcbatch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
@@ -1042,9 +1547,84 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       return;
     }
     if (data === "rev:excel" && (user.role === "MENTOR" || user.role === "ADMIN")) {
-      const batches = await adapter.listBatchesForUser(user);
-      await ctx.reply("📊 Select a batch to export as Excel (.xlsx):", {
-        reply_markup: batchPickerKeyboard(batches, "xlsxbatch", "general"),
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const hasLinked = groupBatchesByChannel(batches).length > 0;
+      const mode: "channel" | "batch" = hasLinked ? "channel" : "batch";
+      await ctx.reply(
+        mode === "channel"
+          ? "📊 <b>Batch Excel Export</b> — Pick a channel (default) or switch to <b>By Batch</b>:"
+          : "📊 <b>Batch Excel Export</b> — Select a batch to export (.xlsx):",
+        {
+          parse_mode: "HTML",
+          reply_markup: batchExcelPickerKeyboard(batches, mode, 0),
+        }
+      );
+      return;
+    }
+    if (data.startsWith("xls:noop:") && (user.role === "MENTOR" || user.role === "ADMIN")) return;
+    if (
+      (data === "xls:mode:channel" || data === "xls:mode:batch" || data.startsWith("xls:pg:")) &&
+      (user.role === "MENTOR" || user.role === "ADMIN")
+    ) {
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      let mode: "channel" | "batch" = "channel";
+      let page = 0;
+      if (data === "xls:mode:batch") mode = "batch";
+      else if (data === "xls:mode:channel") mode = "channel";
+      else {
+        const parts = data.split(":");
+        mode = parts[2] === "b" ? "batch" : "channel";
+        page = Number.parseInt(parts[3] || "0", 10) || 0;
+      }
+      await ctx
+        .editMessageText(
+          mode === "channel"
+            ? "📊 <b>Batch Excel Export</b> — Pick a channel (default) or switch to <b>By Batch</b>:"
+            : "📊 <b>Batch Excel Export</b> — Select a batch to export (.xlsx):",
+          {
+            parse_mode: "HTML",
+            reply_markup: batchExcelPickerKeyboard(batches, mode, page),
+          }
+        )
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("xls:ch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const channelId = data.slice(7);
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      const items = await Promise.all(
+        ch.batches.map(async (b) => ({
+          health: (await adapter.getBatchHealth(b.id))!,
+          students: await adapter.listStudentsInBatch(b.id),
+          entries: await adapter.listLogbooksForBatch(b.id),
+        }))
+      );
+      const { buffer, filename } = generateAllBatchesRollupExcel(
+        items.filter((i) => Boolean(i.health))
+      );
+      await ctx.replyWithDocument(new InputFile(buffer, filename), {
+        caption: `📊 Channel Excel: ${ch.title} (${items.length} batch tab${items.length === 1 ? "" : "s"} + Overview)`,
+        reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+      });
+      return;
+    }
+    if (data.startsWith("xls:b:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const batchId = data.slice(6);
+      const batch = await adapter.getBatchById(batchId);
+      if (!batch) return;
+      const eff = scopedReviewer(ctx, user);
+      if (eff.role === "MENTOR" && batch.mentorId !== user.id) {
+        await ctx.reply("⛔ Forbidden: You can only export your own assigned batches.");
+        return;
+      }
+      const students = await adapter.listStudentsInBatch(batchId);
+      const entries = await adapter.listLogbooksForBatch(batchId);
+      const { buffer, filename } = generateBatchExcel(batch, students, entries);
+      await ctx.replyWithDocument(new InputFile(buffer, filename), {
+        caption: `📊 Export for ${batch.name} (${students.length} students, ${entries.length} entries)`,
+        reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
       });
       return;
     }
@@ -1066,7 +1646,51 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       return;
     }
     if (data === "rev:nudge" && (user.role === "MENTOR" || user.role === "ADMIN")) {
-      const batches = await adapter.listBatchesForUser(user);
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const lines: string[] = [];
+      let linkedTotal = 0;
+      let unlinkedTotal = 0;
+      for (const b of batches) {
+        const h = await adapter.getBatchHealth(b.id);
+        const ids = h?.inactiveStudentIds || [];
+        if (ids.length === 0) continue;
+        const names: string[] = [];
+        for (const sid of ids) {
+          const s = await adapter.findUserById(sid);
+          if (s?.telegramChatId) {
+            linkedTotal += 1;
+            names.push(`${escHtml(s.name)}`);
+          } else {
+            unlinkedTotal += 1;
+            names.push(`${escHtml(s?.name || sid)} <i>(unlinked)</i>`);
+          }
+        }
+        const label = b.telegramChannelTitle || b.name;
+        lines.push(`• <b>${escHtml(label)}</b> (${ids.length})\n  └ ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` +${names.length - 12} more` : ""}`);
+      }
+      if (lines.length === 0) {
+        await ctx.reply("🎉 No inactive students (0 entries in last 7 days) across your batches!", {
+          reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+        });
+        return;
+      }
+      const kb = new InlineKeyboard()
+        .text(`✅ Send Nudge (${linkedTotal})`, "rev:nudge:go")
+        .text("✖ Cancel", "flow:cancel");
+      await ctx.reply(
+        [
+          `<b>🔔 Inactive Students (0 entries in last 7 days)</b>`,
+          ``,
+          ...lines,
+          ``,
+          `<i>Will DM <b>${linkedTotal}</b> linked student(s) (${unlinkedTotal} unlinked skipped).</i>`,
+        ].join("\n"),
+        { parse_mode: "HTML", reply_markup: kb }
+      );
+      return;
+    }
+    if (data === "rev:nudge:go" && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
       let nudged = 0;
       let unlinked = 0;
       for (const b of batches) {
@@ -1085,9 +1709,13 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
           } else unlinked += 1;
         }
       }
-      await ctx.reply(`🔔 Sent reminders to <b>${nudged}</b> inactive student(s). (${unlinked} unlinked.)`, {
-        parse_mode: "HTML",
-        reply_markup: mainMenuKeyboard(user.role),
+      await ctx
+        .editMessageText(`🔔 Sent reminders to <b>${nudged}</b> inactive student(s). (${unlinked} unlinked skipped.)`, {
+          parse_mode: "HTML",
+        })
+        .catch(() => {});
+      await ctx.reply("Choose your next action:", {
+        reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
       });
       return;
     }
@@ -1192,6 +1820,198 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       await ctx.reply("Choose your next action:", {
         reply_markup: mainMenuKeyboard(user.role),
       });
+      return;
+    }
+
+    const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const formatScheduleDays = (days: number[]) =>
+      days.length === 0
+        ? "None selected"
+        : [...days]
+            .sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
+            .map((d) => DAY_SHORT[d] || String(d))
+            .join(", ");
+
+    const formatClassRemindDetailHtml = (
+      ch: { channelId: string; title: string; batches: Array<{ name: string }> },
+      sch: { daysOfWeek: number[]; timeIst: string; customMessage?: string | null; enabled: boolean }
+    ) =>
+      [
+        `<b>🔔 Class Reminder Schedule</b>`,
+        `Channel: <b>${escHtml(ch.title)}</b>`,
+        `Batches: ${ch.batches.map((b) => escHtml(b.name)).join(", ")}`,
+        ``,
+        `• Status: <b>${sch.enabled ? "🟢 Auto ON" : "⚪ Auto OFF"}</b>`,
+        `• Days: <b>${escHtml(formatScheduleDays(sch.daysOfWeek))}</b>`,
+        `• Time: <b>${escHtml(sch.timeIst)} IST</b>`,
+        `• Message: ${sch.customMessage ? escHtml(sch.customMessage) : "<i>Default class reminder</i>"}`,
+        ``,
+        `<i>Auto-sends every selected day at ${escHtml(sch.timeIst)} IST. Or tap 30m / 10m / LIVE below to send now:</i>`,
+      ].join("\n");
+
+    const getOrDefaultSchedule = async (channelId: string) =>
+      (await adapter.getChannelSchedule(channelId)) || {
+        channelId,
+        daysOfWeek: [1, 3, 5],
+        timeIst: "18:00",
+        customMessage: null,
+        enabled: false,
+      };
+
+    if (data === "adm:classremind" && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const channels = groupBatchesByChannel(batches);
+      if (channels.length === 0) {
+        await ctx.reply("No Telegram channels are linked to your assigned batches yet.", {
+          parse_mode: "HTML",
+          reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode),
+        });
+        return;
+      }
+      await ctx.reply(
+        "<b>🔔 Class Reminders</b>\nPick a channel to set auto reminder schedule (days, time, custom message) or send now:",
+        {
+          parse_mode: "HTML",
+          reply_markup: classRemindChannelKeyboard(batches, 0),
+        }
+      );
+      return;
+    }
+    if (data.startsWith("crmd:noop:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      return;
+    }
+    if (data.startsWith("crmd:pg:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const page = Number.parseInt(data.slice(8) || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      await ctx
+        .editMessageText(
+          "<b>🔔 Class Reminders</b>\nPick a channel to set auto reminder schedule (days, time, custom message) or send now:",
+          {
+            parse_mode: "HTML",
+            reply_markup: classRemindChannelKeyboard(batches, page),
+          }
+        )
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("crmd:ch:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const page = Number.parseInt(parts[3] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      const sch = await getOrDefaultSchedule(channelId);
+      await ctx
+        .editMessageText(formatClassRemindDetailHtml(ch, sch), {
+          parse_mode: "HTML",
+          reply_markup: classRemindDetailKeyboard(channelId, sch.enabled, page),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("crmd:tog:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const page = Number.parseInt(parts[3] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      const sch = await getOrDefaultSchedule(channelId);
+      const updated = await adapter.upsertChannelSchedule({ ...sch, enabled: !sch.enabled });
+      await ctx
+        .editMessageText(formatClassRemindDetailHtml(ch, updated), {
+          parse_mode: "HTML",
+          reply_markup: classRemindDetailKeyboard(channelId, updated.enabled, page),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("crmd:days:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const page = Number.parseInt(parts[3] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      if (!groupBatchesByChannel(batches).some((c) => c.channelId === channelId)) return;
+      const sch = await getOrDefaultSchedule(channelId);
+      await ctx
+        .editMessageText("🗓 <b>Select days of the week</b> for auto class reminders, then tap <b>Done</b>:", {
+          parse_mode: "HTML",
+          reply_markup: classRemindDaysKeyboard(channelId, sch.daysOfWeek, page),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("crmd:d:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const dayNum = Number.parseInt(parts[3], 10);
+      const page = Number.parseInt(parts[4] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      if (!groupBatchesByChannel(batches).some((c) => c.channelId === channelId)) return;
+      const sch = await getOrDefaultSchedule(channelId);
+      const set = new Set(sch.daysOfWeek);
+      if (set.has(dayNum)) set.delete(dayNum);
+      else set.add(dayNum);
+      const updated = await adapter.upsertChannelSchedule({
+        ...sch,
+        daysOfWeek: Array.from(set),
+      });
+      await ctx
+        .editMessageReplyMarkup({
+          reply_markup: classRemindDaysKeyboard(channelId, updated.daysOfWeek, page),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("crmd:time:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const page = Number.parseInt(parts[3] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      if (!groupBatchesByChannel(batches).some((c) => c.channelId === channelId)) return;
+      ctx.session.flow = { kind: "class_remind_time", channelId, page };
+      await ctx.reply(
+        "⏰ Send the reminder time in <b>24-hour IST format</b> (<code>HH:mm</code>), e.g. <code>18:30</code> or <code>09:00</code>:",
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("general") }
+      );
+      return;
+    }
+    if (data.startsWith("crmd:msg:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const page = Number.parseInt(parts[3] || "0", 10) || 0;
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      if (!groupBatchesByChannel(batches).some((c) => c.channelId === channelId)) return;
+      ctx.session.flow = { kind: "class_remind_msg", channelId, page };
+      await ctx.reply(
+        "💬 Send your <b>custom reminder message</b> (or send <code>clear</code> to reset to default):",
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("general") }
+      );
+      return;
+    }
+    if (data.startsWith("crmd:now:") && (user.role === "MENTOR" || user.role === "ADMIN")) {
+      const parts = data.split(":");
+      const channelId = parts[2];
+      const mins = Number.parseInt(parts[3] || "30", 10);
+      const batches = await adapter.listBatchesForUser(scopedReviewer(ctx, user));
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      const sch = await getOrDefaultSchedule(channelId);
+      const res = await sendScheduledClassReminderToChannel({
+        bot,
+        channelId,
+        channelTitle: ch.title,
+        timeIst: sch.timeIst,
+        customMessage: sch.customMessage,
+        minutesBefore: mins,
+      });
+      await ctx.reply(
+        res.ok
+          ? `🔔 Reminder (${mins <= 0 ? "LIVE" : `${mins}m`}) posted to <b>${escHtml(ch.title)}</b>!`
+          : `⚠️ ${escHtml(res.reason || "Failed")}`,
+        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode) }
+      );
       return;
     }
 
@@ -1600,7 +2420,96 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       });
       return;
     }
-    if (data.startsWith("vjnoop:")) {
+    if (data.startsWith("vjnoop:") || data.startsWith("vjm:noop:")) {
+      return;
+    }
+    if (data === "vjall" || data === "vjm:go") {
+      const batches = await adapter.listBatchesForUser(user);
+      const allChannels = groupBatchesByChannel(batches);
+      const targets =
+        data === "vjall"
+          ? allChannels
+          : allChannels.filter((c) => ctx.session.vjSelectedChannelIds.includes(c.channelId));
+      if (targets.length === 0) {
+        await ctx.reply(
+          data === "vjall" ? "No Telegram channels are linked yet." : "Select at least 1 channel."
+        );
+        return;
+      }
+      const lines: string[] = [
+        `<b>🔐 Phone-Verified Join Links (${targets.length} channel${targets.length === 1 ? "" : "s"})</b>`,
+        ``,
+      ];
+      for (const ch of targets) {
+        let link = ch.batches.find((b) => Boolean(b.joinRequestLink))?.joinRequestLink || null;
+        if (!link) {
+          const res = await createVerifiedJoinRequestLink({ bot, batch: ch.batches[0] });
+          if (res.ok) {
+            link = res.link;
+            for (const b of ch.batches) {
+              await adapter.setBatchJoinRequestLink(b.id, link);
+            }
+          } else {
+            lines.push(`• <b>${escHtml(ch.title)}</b>\n  └ ⚠️ ${escHtml(res.reason)}`);
+            continue;
+          }
+        }
+        lines.push(`• <b>${escHtml(ch.title)}</b>\n  └ ${link}`);
+      }
+      await ctx.reply(lines.join("\n"), {
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
+        reply_markup: mainMenuKeyboard(user.role),
+      });
+      return;
+    }
+    if (data === "vjm:open" || data.startsWith("vjm:pg:")) {
+      const batches = await adapter.listBatchesForUser(user);
+      const channels = groupBatchesByChannel(batches);
+      if (data === "vjm:open") {
+        ctx.session.vjSelectedChannelIds = channels.map((c) => c.channelId);
+        ctx.session.vjPage = 0;
+      } else {
+        ctx.session.vjPage = Number.parseInt(data.slice(7) || "0", 10) || 0;
+      }
+      await ctx
+        .editMessageText(
+          "<b>🔐 Verified Join Links — Multi-Select</b>\nPick channels to generate/fetch links for:",
+          {
+            parse_mode: "HTML",
+            reply_markup: verifiedJoinMultiSelectKeyboard(
+              batches,
+              ctx.session.vjSelectedChannelIds,
+              ctx.session.vjPage
+            ),
+          }
+        )
+        .catch(() => {});
+      return;
+    }
+    if (data === "vjm:all" || data === "vjm:clr" || data.startsWith("vjm:tog:")) {
+      const batches = await adapter.listBatchesForUser(user);
+      const channels = groupBatchesByChannel(batches);
+      if (data === "vjm:all") {
+        ctx.session.vjSelectedChannelIds = channels.map((c) => c.channelId);
+      } else if (data === "vjm:clr") {
+        ctx.session.vjSelectedChannelIds = [];
+      } else {
+        const chId = data.slice(8);
+        const set = new Set(ctx.session.vjSelectedChannelIds);
+        if (set.has(chId)) set.delete(chId);
+        else set.add(chId);
+        ctx.session.vjSelectedChannelIds = Array.from(set);
+      }
+      await ctx
+        .editMessageReplyMarkup({
+          reply_markup: verifiedJoinMultiSelectKeyboard(
+            batches,
+            ctx.session.vjSelectedChannelIds,
+            ctx.session.vjPage
+          ),
+        })
+        .catch(() => {});
       return;
     }
     if (data.startsWith("vjpg:")) {
@@ -1894,189 +2803,6 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       });
       return;
     }
-    const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const formatScheduleDays = (days: number[]) =>
-      days.length === 0
-        ? "None selected"
-        : [...days]
-            .sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
-            .map((d) => DAY_SHORT[d] || String(d))
-            .join(", ");
-
-    const formatClassRemindDetailHtml = (
-      ch: { channelId: string; title: string; batches: Array<{ name: string }> },
-      sch: { daysOfWeek: number[]; timeIst: string; customMessage?: string | null; enabled: boolean }
-    ) =>
-      [
-        `<b>🔔 Class Reminder Schedule</b>`,
-        `Channel: <b>${escHtml(ch.title)}</b>`,
-        `Batches: ${ch.batches.map((b) => escHtml(b.name)).join(", ")}`,
-        ``,
-        `• Status: <b>${sch.enabled ? "🟢 Auto ON" : "⚪ Auto OFF"}</b>`,
-        `• Days: <b>${escHtml(formatScheduleDays(sch.daysOfWeek))}</b>`,
-        `• Time: <b>${escHtml(sch.timeIst)} IST</b>`,
-        `• Message: ${sch.customMessage ? escHtml(sch.customMessage) : "<i>Default class reminder</i>"}`,
-        ``,
-        `<i>Auto-sends every selected day at ${escHtml(sch.timeIst)} IST. Or tap 30m / 10m / LIVE below to send now:</i>`,
-      ].join("\n");
-
-    const getOrDefaultSchedule = async (channelId: string) =>
-      (await adapter.getChannelSchedule(channelId)) || {
-        channelId,
-        daysOfWeek: [1, 3, 5],
-        timeIst: "18:00",
-        customMessage: null,
-        enabled: false,
-      };
-
-    if (data === "adm:classremind") {
-      const batches = await adapter.listBatchesForUser(user);
-      const channels = groupBatchesByChannel(batches);
-      if (channels.length === 0) {
-        await ctx.reply("No Telegram channels are linked yet. Use <b>Link Channel</b> first.", {
-          parse_mode: "HTML",
-          reply_markup: mainMenuKeyboard(user.role),
-        });
-        return;
-      }
-      await ctx.reply(
-        "<b>🔔 Class Reminders</b>\nPick a channel to set auto reminder schedule (days, time, custom message) or send now:",
-        {
-          parse_mode: "HTML",
-          reply_markup: classRemindChannelKeyboard(batches, 0),
-        }
-      );
-      return;
-    }
-    if (data.startsWith("crmd:noop:")) {
-      return;
-    }
-    if (data.startsWith("crmd:pg:")) {
-      const page = Number.parseInt(data.slice(8) || "0", 10) || 0;
-      const batches = await adapter.listBatchesForUser(user);
-      await ctx
-        .editMessageText(
-          "<b>🔔 Class Reminders</b>\nPick a channel to set auto reminder schedule (days, time, custom message) or send now:",
-          {
-            parse_mode: "HTML",
-            reply_markup: classRemindChannelKeyboard(batches, page),
-          }
-        )
-        .catch(() => {});
-      return;
-    }
-    if (data.startsWith("crmd:ch:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const page = Number.parseInt(parts[3] || "0", 10) || 0;
-      const batches = await adapter.listBatchesForUser(user);
-      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
-      if (!ch) return;
-      const sch = await getOrDefaultSchedule(channelId);
-      await ctx
-        .editMessageText(formatClassRemindDetailHtml(ch, sch), {
-          parse_mode: "HTML",
-          reply_markup: classRemindDetailKeyboard(channelId, sch.enabled, page),
-        })
-        .catch(() => {});
-      return;
-    }
-    if (data.startsWith("crmd:tog:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const page = Number.parseInt(parts[3] || "0", 10) || 0;
-      const batches = await adapter.listBatchesForUser(user);
-      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
-      if (!ch) return;
-      const sch = await getOrDefaultSchedule(channelId);
-      const updated = await adapter.upsertChannelSchedule({ ...sch, enabled: !sch.enabled });
-      await ctx
-        .editMessageText(formatClassRemindDetailHtml(ch, updated), {
-          parse_mode: "HTML",
-          reply_markup: classRemindDetailKeyboard(channelId, updated.enabled, page),
-        })
-        .catch(() => {});
-      return;
-    }
-    if (data.startsWith("crmd:days:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const page = Number.parseInt(parts[3] || "0", 10) || 0;
-      const sch = await getOrDefaultSchedule(channelId);
-      await ctx
-        .editMessageText("🗓 <b>Select days of the week</b> for auto class reminders, then tap <b>Done</b>:", {
-          parse_mode: "HTML",
-          reply_markup: classRemindDaysKeyboard(channelId, sch.daysOfWeek, page),
-        })
-        .catch(() => {});
-      return;
-    }
-    if (data.startsWith("crmd:d:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const dayNum = Number.parseInt(parts[3], 10);
-      const page = Number.parseInt(parts[4] || "0", 10) || 0;
-      const sch = await getOrDefaultSchedule(channelId);
-      const set = new Set(sch.daysOfWeek);
-      if (set.has(dayNum)) set.delete(dayNum);
-      else set.add(dayNum);
-      const updated = await adapter.upsertChannelSchedule({
-        ...sch,
-        daysOfWeek: Array.from(set),
-      });
-      await ctx
-        .editMessageReplyMarkup({
-          reply_markup: classRemindDaysKeyboard(channelId, updated.daysOfWeek, page),
-        })
-        .catch(() => {});
-      return;
-    }
-    if (data.startsWith("crmd:time:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const page = Number.parseInt(parts[3] || "0", 10) || 0;
-      ctx.session.flow = { kind: "class_remind_time", channelId, page };
-      await ctx.reply(
-        "⏰ Send the reminder time in <b>24-hour IST format</b> (<code>HH:mm</code>), e.g. <code>18:30</code> or <code>09:00</code>:",
-        { parse_mode: "HTML", reply_markup: cancelKeyboard("menu_admin") }
-      );
-      return;
-    }
-    if (data.startsWith("crmd:msg:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const page = Number.parseInt(parts[3] || "0", 10) || 0;
-      ctx.session.flow = { kind: "class_remind_msg", channelId, page };
-      await ctx.reply(
-        "💬 Send your <b>custom reminder message</b> (or send <code>clear</code> to reset to default):",
-        { parse_mode: "HTML", reply_markup: cancelKeyboard("menu_admin") }
-      );
-      return;
-    }
-    if (data.startsWith("crmd:now:")) {
-      const parts = data.split(":");
-      const channelId = parts[2];
-      const mins = Number.parseInt(parts[3] || "30", 10);
-      const batches = await adapter.listBatchesForUser(user);
-      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
-      if (!ch) return;
-      const sch = await getOrDefaultSchedule(channelId);
-      const res = await sendScheduledClassReminderToChannel({
-        bot,
-        channelId,
-        channelTitle: ch.title,
-        timeIst: sch.timeIst,
-        customMessage: sch.customMessage,
-        minutesBefore: mins,
-      });
-      await ctx.reply(
-        res.ok
-          ? `🔔 Reminder (${mins <= 0 ? "LIVE" : `${mins}m`}) posted to <b>${escHtml(ch.title)}</b>!`
-          : `⚠️ ${escHtml(res.reason || "Failed")}`,
-        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) }
-      );
-      return;
-    }
     if (data.startsWith("cremind:")) {
       const batch = await adapter.getBatchById(data.slice(8));
       if (!batch) return;
@@ -2248,14 +2974,74 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
 
     if (data === "adm:newasg") {
       const cfg = await getAsgReminderCfg();
-      const kb = batchPickerKeyboard(await adapter.listBatchesForUser(user), "asgbatch", "new_assignment");
-      kb.row().text(
-        `⚙️ Timers (${cfg.enabled ? `${cfg.firstHoursBefore}h / ${cfg.secondHoursBefore}h` : "OFF"})`,
-        "asgcfg:open"
+      const timerLabel = cfg.enabled ? `${cfg.firstHoursBefore}h / ${cfg.secondHoursBefore}h` : "OFF";
+      const batches = await adapter.listBatchesForUser(user);
+      const hasLinked = groupBatchesByChannel(batches).length > 0;
+      const mode: "channel" | "batch" = hasLinked ? "channel" : "batch";
+      await ctx.reply(
+        mode === "channel"
+          ? "➕ <b>New Assignment</b> — Pick a target channel (default) or switch to <b>By Batch</b>:"
+          : "➕ <b>New Assignment</b> — Pick a target batch:",
+        {
+          parse_mode: "HTML",
+          reply_markup: newAssignmentPickerKeyboard(batches, mode, timerLabel, 0),
+        }
       );
-      await ctx.reply("➕ Pick a batch for a new assignment deadline:", {
-        reply_markup: kb,
-      });
+      return;
+    }
+    if (data.startsWith("asgp:noop:")) {
+      return;
+    }
+    if (data === "asgp:mode:channel" || data === "asgp:mode:batch" || data.startsWith("asgp:pg:")) {
+      const cfg = await getAsgReminderCfg();
+      const timerLabel = cfg.enabled ? `${cfg.firstHoursBefore}h / ${cfg.secondHoursBefore}h` : "OFF";
+      const batches = await adapter.listBatchesForUser(user);
+      let mode: "channel" | "batch" = "channel";
+      let page = 0;
+      if (data === "asgp:mode:batch") mode = "batch";
+      else if (data === "asgp:mode:channel") mode = "channel";
+      else {
+        const parts = data.split(":");
+        mode = parts[2] === "b" ? "batch" : "channel";
+        page = Number.parseInt(parts[3] || "0", 10) || 0;
+      }
+      await ctx
+        .editMessageText(
+          mode === "channel"
+            ? "➕ <b>New Assignment</b> — Pick a target channel (default) or switch to <b>By Batch</b>:"
+            : "➕ <b>New Assignment</b> — Pick a target batch:",
+          {
+            parse_mode: "HTML",
+            reply_markup: newAssignmentPickerKeyboard(batches, mode, timerLabel, page),
+          }
+        )
+        .catch(() => {});
+      return;
+    }
+    if (data.startsWith("asgp:ch:")) {
+      const channelId = data.slice(8);
+      const batches = await adapter.listBatchesForUser(user);
+      const ch = groupBatchesByChannel(batches).find((c) => c.channelId === channelId);
+      if (!ch) return;
+      ctx.session.flow = {
+        kind: "new_assignment",
+        batchIds: ch.batches.map((b) => b.id),
+        label: ch.title,
+      };
+      await ctx.reply(
+        `📋 New Assignment for <b>${escHtml(ch.title)}</b> (${ch.batches.length} batch${ch.batches.length === 1 ? "" : "es"})\nSend as:\n<code>Title | YYYY-MM-DD HH:mm | Description</code>`,
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("new_assignment") }
+      );
+      return;
+    }
+    if (data.startsWith("asgp:b:")) {
+      const batch = await adapter.getBatchById(data.slice(7));
+      if (!batch) return;
+      ctx.session.flow = { kind: "new_assignment", batchIds: [batch.id], label: batch.name };
+      await ctx.reply(
+        `📋 New Assignment for <b>${escHtml(batch.name)}</b>\nSend as:\n<code>Title | YYYY-MM-DD HH:mm | Description</code>`,
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("new_assignment") }
+      );
       return;
     }
     if (data === "asgcfg:open") {
@@ -2292,28 +3078,153 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       return;
     }
     if (data.startsWith("asgbatch:")) {
-      ctx.session.flow = { kind: "new_assignment", batchId: data.slice(9) };
+      ctx.session.flow = { kind: "new_assignment", batchIds: [data.slice(9)] };
       await ctx.reply("📋 Send as:\n<code>Title | YYYY-MM-DD HH:mm | Description</code>", {
         parse_mode: "HTML",
         reply_markup: cancelKeyboard("new_assignment"),
       });
       return;
     }
+    const formatPingMentorsHtml = (
+      items: Awaited<ReturnType<typeof buildMentorPingData>>,
+      page = 0,
+      pageSize = 5
+    ) => {
+      if (items.length === 0) {
+        return "<b>⚠️ Ping Mentors</b>\n\n✅ All clear! No mentors have pending logbooks or open doubts right now.";
+      }
+      const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+      const safePage = Math.max(0, Math.min(page, totalPages - 1));
+      const slice = items.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+      const lines = [
+        `<b>⚠️ Ping Mentors</b> (${items.length} with pending work)`,
+        `<i>Select specific mentors (or Select All) to send a reminder DM:</i>`,
+        ``,
+      ];
+      for (const m of slice) {
+        const badge = m.linked ? "📱 Linked" : "⚪ Not linked";
+        lines.push(
+          `• <b>${escHtml(m.mentorName)}</b> (${badge}) — <b>${m.pendingCount}</b> logbooks · <b>${m.openDoubts}</b> doubts`
+        );
+        for (const c of m.channels) {
+          if (c.pending === 0 && c.doubts === 0) continue;
+          lines.push(
+            `  └ ${escHtml(c.channelLabel)}: ${c.pending} logbooks, ${c.doubts} doubts`
+          );
+        }
+      }
+      if (ctx.session.pingCustomMessage) {
+        lines.push(``, `💬 <b>Note attached:</b> ${escHtml(ctx.session.pingCustomMessage)}`);
+      }
+      return lines.join("\n");
+    };
+
     if (data === "adm:ping") {
-      const ops = await adapter.getOpsSummary();
+      const items = await buildMentorPingData();
+      if (items.length === 0) {
+        await ctx.reply(formatPingMentorsHtml(items), {
+          parse_mode: "HTML",
+          reply_markup: mainMenuKeyboard(user.role),
+        });
+        return;
+      }
+      ctx.session.pingSelectedMentorIds = items.filter((m) => m.linked).map((m) => m.mentorId);
+      ctx.session.pingPage = 0;
+      ctx.session.pingCustomMessage = null;
+      await ctx.reply(formatPingMentorsHtml(items, 0), {
+        parse_mode: "HTML",
+        reply_markup: pingMentorsSelectorKeyboard(
+          items,
+          ctx.session.pingSelectedMentorIds,
+          0,
+          false
+        ),
+      });
+      return;
+    }
+    if (data.startsWith("png:noop:")) {
+      return;
+    }
+    if (data === "png:note") {
+      ctx.session.flow = { kind: "ping_mentor_msg" };
+      await ctx.reply(
+        "💬 Send an optional custom note to include with the mentor reminder (or send <code>clear</code> to remove it):",
+        { parse_mode: "HTML", reply_markup: cancelKeyboard("menu_admin") }
+      );
+      return;
+    }
+    if (data.startsWith("png:pg:")) {
+      ctx.session.pingPage = Number.parseInt(data.slice(7) || "0", 10) || 0;
+      const items = await buildMentorPingData();
+      await ctx
+        .editMessageText(formatPingMentorsHtml(items, ctx.session.pingPage), {
+          parse_mode: "HTML",
+          reply_markup: pingMentorsSelectorKeyboard(
+            items,
+            ctx.session.pingSelectedMentorIds,
+            ctx.session.pingPage,
+            Boolean(ctx.session.pingCustomMessage)
+          ),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data === "png:all" || data === "png:clr" || data.startsWith("png:tog:")) {
+      const items = await buildMentorPingData();
+      if (data === "png:all") {
+        ctx.session.pingSelectedMentorIds = items.map((m) => m.mentorId);
+      } else if (data === "png:clr") {
+        ctx.session.pingSelectedMentorIds = [];
+      } else {
+        const mid = data.slice(8);
+        const set = new Set(ctx.session.pingSelectedMentorIds);
+        if (set.has(mid)) set.delete(mid);
+        else set.add(mid);
+        ctx.session.pingSelectedMentorIds = Array.from(set);
+      }
+      await ctx
+        .editMessageReplyMarkup({
+          reply_markup: pingMentorsSelectorKeyboard(
+            items,
+            ctx.session.pingSelectedMentorIds,
+            ctx.session.pingPage,
+            Boolean(ctx.session.pingCustomMessage)
+          ),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (data === "png:go") {
+      const items = await buildMentorPingData();
+      const selected = items.filter((m) => ctx.session.pingSelectedMentorIds.includes(m.mentorId));
+      if (selected.length === 0) {
+        await ctx.reply("Select at least 1 mentor.");
+        return;
+      }
+      const note = ctx.session.pingCustomMessage;
       let pinged = 0;
       const unlinked: string[] = [];
-      for (const m of ops.mentorBacklog) {
-        if (m.pendingCount === 0 && m.openDoubts === 0) continue;
+      for (const m of selected) {
         const mentor = await adapter.findUserById(m.mentorId);
         if (mentor?.telegramChatId) {
+          const breakdown = m.channels
+            .filter((c) => c.pending > 0 || c.doubts > 0)
+            .map((c) => `• <b>${escHtml(c.channelLabel)}</b>: ${c.pending} logbooks, ${c.doubts} doubts`)
+            .join("\n");
           const mkb = new InlineKeyboard()
             .text("⏳ Pending Queue", "rev:queue")
             .text("❓ Open Doubts", "rev:doubts");
           await bot.api
             .sendMessage(
               mentor.telegramChatId,
-              `⚠️ <b>Pending Review Reminder</b>\nYou have <b>${m.pendingCount}</b> pending logbooks and <b>${m.openDoubts}</b> open doubts.`,
+              [
+                `⚠️ <b>Pending Review Reminder</b>`,
+                ``,
+                `You have <b>${m.pendingCount}</b> pending logbooks and <b>${m.openDoubts}</b> open doubts:`,
+                breakdown,
+                ...(note ? [``, `💬 <i>${escHtml(note)}</i>`] : []),
+              ].join("\n"),
               { parse_mode: "HTML", reply_markup: mkb }
             )
             .catch(() => {});
@@ -2322,12 +3233,17 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
           unlinked.push(m.mentorName);
         }
       }
+      ctx.session.pingCustomMessage = null;
       const skippedText =
         unlinked.length > 0
           ? `\n• Skipped (not linked on Telegram): <b>${unlinked.length}</b> (${unlinked.map(escHtml).join(", ")})`
           : "";
-      await ctx.reply(`📨 Pinged <b>${pinged}</b> mentor(s).${skippedText}`, {
-        parse_mode: "HTML",
+      await ctx
+        .editMessageText(`📨 Pinged <b>${pinged}</b> mentor(s).${skippedText}`, {
+          parse_mode: "HTML",
+        })
+        .catch(() => {});
+      await ctx.reply("Choose your next action:", {
         reply_markup: mainMenuKeyboard(user.role),
       });
       return;
@@ -2557,12 +3473,12 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       return;
     }
 
-    if (flow.kind === "class_remind_time" && user.role === "ADMIN") {
+    if (flow.kind === "class_remind_time" && (user.role === "MENTOR" || user.role === "ADMIN")) {
       const m = text.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
       if (!m) {
         await ctx.reply("Invalid time. Use 24-hour <code>HH:mm</code> IST (e.g. <code>18:30</code> or <code>09:00</code>).", {
           parse_mode: "HTML",
-          reply_markup: cancelKeyboard("menu_admin"),
+          reply_markup: cancelKeyboard("general"),
         });
         return;
       }
@@ -2578,12 +3494,12 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       ctx.session.flow = { kind: "idle" };
       await ctx.reply(
         `✅ Auto reminder time saved: <b>${escHtml(updated.timeIst)} IST</b> (Auto: <b>ON</b>).`,
-        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) }
+        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode) }
       );
       return;
     }
 
-    if (flow.kind === "class_remind_msg" && user.role === "ADMIN") {
+    if (flow.kind === "class_remind_msg" && (user.role === "MENTOR" || user.role === "ADMIN")) {
       const newMsg = text.trim().toLowerCase() === "clear" ? null : text.trim();
       const existing = (await adapter.getChannelSchedule(flow.channelId)) || {
         channelId: flow.channelId,
@@ -2598,7 +3514,7 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
         newMsg
           ? `✅ Custom reminder message saved!\n\n<i>${escHtml(newMsg)}</i>`
           : `✅ Custom message cleared (back to default reminder).`,
-        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) }
+        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role, ctx.session.adminViewMode) }
       );
       return;
     }
@@ -2679,6 +3595,27 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
       return;
     }
 
+    if (flow.kind === "ping_mentor_msg" && user.role === "ADMIN") {
+      ctx.session.pingCustomMessage = text.trim().toLowerCase() === "clear" ? null : text.trim();
+      ctx.session.flow = { kind: "idle" };
+      const items = await buildMentorPingData();
+      await ctx.reply(
+        ctx.session.pingCustomMessage
+          ? `✅ Custom note attached! Tap <b>Ping Selected</b> when ready.\n\n<i>${escHtml(ctx.session.pingCustomMessage)}</i>`
+          : `✅ Custom note cleared.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: pingMentorsSelectorKeyboard(
+            items,
+            ctx.session.pingSelectedMentorIds,
+            ctx.session.pingPage,
+            Boolean(ctx.session.pingCustomMessage)
+          ),
+        }
+      );
+      return;
+    }
+
     if (flow.kind === "link_discussion" && user.role === "ADMIN") {
       if (!/^-100\d+$/.test(text) && !/^-\d+$/.test(text)) {
         await ctx.reply("Send the group's numeric ID (run <code>/chatid</code> inside the group).", {
@@ -2714,30 +3651,35 @@ export function createBot(adapter: BotDataAdapter, config: TelegramBotConfig): B
         });
         return;
       }
-      const created = await adapter.createAssignment({
-        batchId: flow.batchId,
-        title,
-        description: descParts.join(" | ") || "Complete before deadline.",
-        dueAt: dueDate.toISOString(),
-        createdBy: user.id,
-      });
-      ctx.session.flow = { kind: "idle" };
-      const batch = await adapter.getBatchById(flow.batchId);
-      if (batch?.telegramChannelId) {
-        await broadcastToBatches({
-          bot,
-          adapter,
-          batches: [batch],
-          title: `New Assignment: ${created.title}`,
-          body: `${created.description}\n\nDue: ${dueDate.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`,
-          senderName: user.name,
-          senderRole: "ADMIN",
+      const description = descParts.join(" | ") || "Complete before deadline.";
+      const dueIso = dueDate.toISOString();
+      const targetBatches = (
+        await Promise.all(flow.batchIds.map((id) => adapter.getBatchById(id)))
+      ).filter((b): b is NonNullable<typeof b> => Boolean(b));
+
+      for (const b of targetBatches) {
+        await adapter.createAssignment({
+          batchId: b.id,
+          title,
+          description,
+          dueAt: dueIso,
+          createdBy: user.id,
         });
       }
-      await ctx.reply(`✅ Assignment <b>${escHtml(created.title)}</b> created!`, {
-        parse_mode: "HTML",
-        reply_markup: mainMenuKeyboard(user.role),
+      ctx.session.flow = { kind: "idle" };
+      const bcastRes = await broadcastToBatches({
+        bot,
+        adapter,
+        batches: targetBatches,
+        title: `New Assignment: ${title}`,
+        body: `${description}\n\nDue: ${dueDate.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST`,
+        senderName: user.name,
+        senderRole: "ADMIN",
       });
+      await ctx.reply(
+        `✅ Assignment <b>${escHtml(title)}</b> created for <b>${targetBatches.length}</b> batch(es) and posted to <b>${bcastRes.sentCount}</b> channel(s)!`,
+        { parse_mode: "HTML", reply_markup: mainMenuKeyboard(user.role) }
+      );
       return;
     }
 
