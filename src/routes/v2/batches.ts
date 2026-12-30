@@ -27,8 +27,8 @@ v2BatchesRouter.post(
   "/",
   requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const batch = await batchesService.createBatch(req.body);
-    res.status(201).json({ batch });
+    const result = await batchesService.createBatch(req.body);
+    res.status(201).json(result);
   })
 );
 
@@ -46,8 +46,8 @@ v2BatchesRouter.patch(
   "/:batchId",
   requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const batch = await batchesService.updateBatch(req.params.batchId, req.body);
-    res.json({ batch });
+    const result = await batchesService.updateBatch(req.params.batchId, req.body);
+    res.json(result);
   })
 );
 

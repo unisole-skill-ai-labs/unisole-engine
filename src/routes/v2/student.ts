@@ -31,7 +31,7 @@ v2StudentRouter.get(
     );
 
     const logRes = await pool.query(
-      `SELECT COALESCE(SUM(hours), 0)::float AS "logbookHours", COUNT(*)::int AS "logEntries"
+      `SELECT COALESCE(SUM(hours_completed), 0)::float AS "logbookHours", COUNT(*)::int AS "logEntries"
        FROM public.internship_logbook_entries WHERE user_id = $1`,
       [studentId]
     );
