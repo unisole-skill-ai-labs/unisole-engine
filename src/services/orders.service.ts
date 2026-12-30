@@ -6,9 +6,10 @@ import { pricingService } from "./pricing.service";
 import { collegePricingService } from "./college-pricing.service";
 import {
   getKotsheraRazorpayCredentials,
-  isKotsheraCollege,
+  getPartnerCollegeLabel,
+  getSubsidizedPartnerCollege,
   razorpayService,
-  verifyKotsheraCollegeCode,
+  verifyPartnerCollegeCode,
 } from "./razorpay.service";
 import { authService } from "./auth.service";
 import { usersRepository } from "../repositories/users.repository";
@@ -126,9 +127,20 @@ export const ordersService = {
       let effectiveUnitPricePaise = priceInfo.pricePaise;
       let overrideMeta: Record<string, any> = {};
       const resolvedCollegeId = studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null);
-      const isKotshera = isKotsheraCollege({
+      let resolvedCollegeName = dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null;
+      let resolvedCollegeSlug: string | null = null;
+      if (resolvedCollegeId && !resolvedCollegeName) {
+        const colRes = await pool.query<{ name: string; slug: string | null }>(
+          `SELECT name, slug FROM public.colleges WHERE id = $1 LIMIT 1`,
+          [resolvedCollegeId]
+        );
+        resolvedCollegeName = colRes.rows[0]?.name || null;
+        resolvedCollegeSlug = colRes.rows[0]?.slug || null;
+      }
+      const partnerCollege = getSubsidizedPartnerCollege({
         collegeId: resolvedCollegeId,
-        collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
+        collegeName: resolvedCollegeName,
+        collegeSlug: resolvedCollegeSlug,
       });
 
       if (item.itemType === "PATHWAY" && resolvedCollegeId) {
@@ -150,30 +162,42 @@ export const ordersService = {
         }
       }
 
-      if (isKotshera && !hasCollegePricingOverride && item.itemType === "PATHWAY") {
-        // Verify Kotshera access code via metadata or saved Kotshera registration
-        let kotsheraAuthorized = verifyKotsheraCollegeCode(dto.metadata?.collegeAccessCode);
-        if (!kotsheraAuthorized) {
-          const regCheck = await pool.query(
-            `SELECT id FROM public.internship_registrations
+      if (partnerCollege && !hasCollegePricingOverride && item.itemType === "PATHWAY") {
+        const partnerLabel = getPartnerCollegeLabel(partnerCollege);
+        // Verify partner access code via metadata or saved partner college registration
+        let partnerAuthorized = verifyPartnerCollegeCode(
+          partnerCollege,
+          dto.metadata?.collegeAccessCode
+        );
+        if (!partnerAuthorized) {
+          const regCheck = await pool.query<{ college_id: string | null; college_name: string | null }>(
+            `SELECT college_id, college_name FROM public.internship_registrations
              WHERE user_id = $1
-               AND (college_id = 'clg_1788090533427_4l5ig' OR LOWER(college_name) LIKE '%kotshera%')
              LIMIT 1`,
             [user.id]
           );
-          kotsheraAuthorized = Boolean(regCheck.rows[0]);
+          const reg = regCheck.rows[0];
+          if (reg) {
+            partnerAuthorized =
+              getSubsidizedPartnerCollege({
+                collegeId: reg.college_id,
+                collegeName: reg.college_name,
+              }) === partnerCollege;
+          }
         }
-        if (!kotsheraAuthorized) {
+        if (!partnerAuthorized) {
           throw new ValidationError(
-            "Kotshera College access code is required for subsidized ₹800 enrollment."
+            `${partnerLabel} access code is required for subsidized ₹800 enrollment.`
           );
         }
 
         effectiveUnitPricePaise = 80000;
         hasCollegePricingOverride = true;
         overrideMeta = {
-          collegePricingLabel: "Kotshera College Subsidized Fee (₹188 borne by college/organization)",
-          collegePricingCollegeId: resolvedCollegeId || "clg_1788090533427_4l5ig",
+          collegePricingLabel: `${partnerLabel} Subsidized Fee (₹188 borne by college/organization)`,
+          collegePricingCollegeId:
+            resolvedCollegeId ||
+            (partnerCollege === "kotshera" ? "clg_1788090533427_4l5ig" : "dsr-gdc-dharampur-mandi"),
           originalPricePaise: priceInfo.pricePaise,
           subsidizedPaise: Math.max(0, priceInfo.pricePaise - 80000),
           gstInclusiveBasePaise: 67797,
@@ -181,17 +205,18 @@ export const ordersService = {
         };
       }
 
-      // Staging-only Rs 11 test fee for Kotshera live Razorpay verification
+      // Staging-only Rs 11 test fee for subsidized partner live Razorpay verification
       if (
-        isKotshera &&
+        partnerCollege &&
         item.itemType === "PATHWAY" &&
         String(process.env.ALLOW_MOCK_OTP || "").toLowerCase() === "true"
       ) {
+        const partnerLabel = getPartnerCollegeLabel(partnerCollege);
         effectiveUnitPricePaise = 1100;
         hasCollegePricingOverride = true;
         overrideMeta = {
           ...overrideMeta,
-          collegePricingLabel: "Kotshera College Staging Test Fee (₹11)",
+          collegePricingLabel: `${partnerLabel} Staging Test Fee (₹11)`,
           gstInclusiveBasePaise: 932,
           gstInclusiveTaxPaise: 168,
         };
@@ -246,11 +271,22 @@ export const ordersService = {
     const randomHex = crypto.randomBytes(3).toString("hex").toUpperCase();
     const orderNumber = `ORD-${dateStr}-${randomHex}`;
 
-    const kotsheraCheckout = isKotsheraCollege({
-      collegeId: studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null),
-      collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
-    });
-    const kotsheraCreds = kotsheraCheckout ? getKotsheraRazorpayCredentials() : null;
+    const checkoutCollegeId = studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null);
+    let checkoutCollegeName = dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null;
+    if (checkoutCollegeId && !checkoutCollegeName) {
+      const colRes = await pool.query<{ name: string }>(
+        `SELECT name FROM public.colleges WHERE id = $1 LIMIT 1`,
+        [checkoutCollegeId]
+      );
+      checkoutCollegeName = colRes.rows[0]?.name || null;
+    }
+    const partnerCheckout = Boolean(
+      getSubsidizedPartnerCollege({
+        collegeId: checkoutCollegeId,
+        collegeName: checkoutCollegeName,
+      })
+    );
+    const kotsheraCreds = partnerCheckout ? getKotsheraRazorpayCredentials() : null;
 
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
     let activeKeyId = razorpayService.getKeyId(kotsheraCreds);
@@ -622,10 +658,12 @@ export const ordersService = {
     const orderMeta = (order.metadata || {}) as Record<string, any>;
     const isKotsheraOrder =
       orderMeta.razorpayAccount === "KOTSHERA" ||
-      isKotsheraCollege({
-        collegeId: orderMeta.collegeId || user?.collegeId || null,
-        collegeName: orderMeta.collegeName || null,
-      });
+      Boolean(
+        getSubsidizedPartnerCollege({
+          collegeId: orderMeta.collegeId || user?.collegeId || null,
+          collegeName: orderMeta.collegeName || null,
+        })
+      );
     const retryCreds = isKotsheraOrder ? getKotsheraRazorpayCredentials() : null;
 
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
