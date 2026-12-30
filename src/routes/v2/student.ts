@@ -53,8 +53,8 @@ v2StudentRouter.get(
   "/logbook",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
-    const entries = await logbookService.listStudentEntries(req.user!.id, pathwayId);
-    res.json({ entries });
+    const data = await logbookService.listStudentEntries(req.user!.id, pathwayId);
+    res.json(data);
   })
 );
 

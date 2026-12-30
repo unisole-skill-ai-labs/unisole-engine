@@ -201,7 +201,7 @@ v2OperationsRouter.get(
       status: typeof req.query.status === "string" ? (req.query.status as any) : undefined,
       userId: typeof req.query.studentId === "string" ? req.query.studentId : undefined,
     });
-    res.json({ entries: data });
+    res.json({ entries: data.entries });
   })
 );
 

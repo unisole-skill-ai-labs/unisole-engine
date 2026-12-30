@@ -12,13 +12,13 @@ v2BatchesRouter.get(
   "/",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const role = String(req.user?.role || "").toUpperCase();
-    const batches =
+    const result =
       role === "MENTOR"
         ? await batchesService.listMyBatches(req.user!.id)
         : await batchesService.listBatches({
             status: typeof req.query.status === "string" ? (req.query.status as any) : undefined,
           });
-    res.json({ batches });
+    res.json({ batches: result.batches });
   })
 );
 
