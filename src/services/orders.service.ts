@@ -162,6 +162,22 @@ export const ordersService = {
         };
       }
 
+      // Staging-only Rs 11 test fee for Kotshera live Razorpay verification
+      if (
+        isKotshera &&
+        item.itemType === "PATHWAY" &&
+        String(process.env.ALLOW_MOCK_OTP || "").toLowerCase() === "true"
+      ) {
+        effectiveUnitPricePaise = 1100;
+        hasCollegePricingOverride = true;
+        overrideMeta = {
+          ...overrideMeta,
+          collegePricingLabel: "Kotshera College Staging Test Fee (₹11)",
+          gstInclusiveBasePaise: 932,
+          gstInclusiveTaxPaise: 168,
+        };
+      }
+
       const lineTotal = effectiveUnitPricePaise * qty;
       calculatedTotalPaise += lineTotal;
 
