@@ -107,7 +107,7 @@ v2CommsRouter.get(
 
 // POST /api/v2/batches/:batchId/broadcasts
 v2CommsRouter.post(
-  "/",
+  "/broadcasts",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId } = req.params;
     const title = String(req.body?.title || "").trim();
