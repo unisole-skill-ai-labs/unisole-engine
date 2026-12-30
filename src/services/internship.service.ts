@@ -22,7 +22,11 @@ export interface GoogleSheetSyncInput {
   universityRollNumber?: string | null;
 }
 
-import { isKotsheraCollege, verifyKotsheraCollegeCode } from "./razorpay.service";
+import {
+  getPartnerCollegeLabel,
+  getSubsidizedPartnerCollege,
+  verifyPartnerCollegeCode,
+} from "./razorpay.service";
 
 export interface RegisterInternshipInput {
   studentName?: string | null;
@@ -318,25 +322,33 @@ export const internshipService = {
       input.collegeId && input.collegeId !== "other" ? input.collegeId.trim() : null;
     let resolvedCollegeName = (input.collegeName || "").trim();
 
+    let resolvedCollegeSlug: string | null = null;
     if (resolvedCollegeId) {
       const colRes = await pool.query(
-        `SELECT id, name FROM public.colleges WHERE id = $1 AND is_active = true LIMIT 1`,
+        `SELECT id, name, slug FROM public.colleges WHERE id = $1 AND is_active = true LIMIT 1`,
         [resolvedCollegeId]
       );
       if (!colRes.rows[0]) {
         throw new ValidationError("Selected college was not found or is inactive");
       }
       resolvedCollegeName = colRes.rows[0].name;
+      resolvedCollegeSlug = colRes.rows[0].slug || null;
     } else {
       if (resolvedCollegeName.length < 2 || resolvedCollegeName.length > 150) {
         throw new ValidationError("College name must be between 2 and 150 characters");
       }
     }
 
-    if (isKotsheraCollege({ collegeId: resolvedCollegeId, collegeName: resolvedCollegeName })) {
-      if (!verifyKotsheraCollegeCode(input.collegeAccessCode)) {
+    const partnerCollege = getSubsidizedPartnerCollege({
+      collegeId: resolvedCollegeId,
+      collegeName: resolvedCollegeName,
+      collegeSlug: resolvedCollegeSlug,
+    });
+    if (partnerCollege) {
+      if (!verifyPartnerCollegeCode(partnerCollege, input.collegeAccessCode)) {
+        const label = getPartnerCollegeLabel(partnerCollege);
         throw new ValidationError(
-          "Invalid Kotshera College access code. Please enter the code provided by your college coordinator."
+          `Invalid ${label} access code. Please enter the code provided by your college coordinator.`
         );
       }
     }

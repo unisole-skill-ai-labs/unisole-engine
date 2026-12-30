@@ -296,6 +296,19 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
     ],
   },
   {
+    name: "Dr. Sarvepalli Radhakrishnan Govt. Degree College, Dharampur, Distt. Mandi (HP) - 175040",
+    shortName: "DSR GDC Dharampur (Mandi)",
+    slug: "dsr-gdc-dharampur-mandi",
+    aliases: [
+      "dr sarvepalli radhakrishnan govt degree college dharampur distt mandi himachal pradesh pin 175040",
+      "dr sarvepalli radhakrishnan govt degree college dharampur",
+      "dr. sarvepalli radhakrishnan government degree college dharampur",
+      "dsr gdc dharampur mandi",
+      "gdc dharampur mandi",
+      "dharampur mandi college",
+    ],
+  },
+  {
     name: "Dr. Yashwant Singh Parmar Government Post Graduate College, Nahan",
     shortName: "YSP GPGC Nahan",
     slug: "ysp-gpgc-nahan",

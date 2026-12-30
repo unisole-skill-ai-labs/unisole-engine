@@ -10,6 +10,8 @@ export interface RazorpayCredentials {
 const DEFAULT_KEY_ID = "rzp_live_TZ6USoYRgfUZsQ";
 const DEFAULT_KEY_SECRET = "qA2dxVKo42d4n9rHrDKYujUh";
 
+export type SubsidizedPartnerCollege = "kotshera" | "dharampur_mandi";
+
 export function isKotsheraCollege(input?: {
   collegeId?: string | null;
   collegeName?: string | null;
@@ -25,14 +27,68 @@ export function isKotsheraCollege(input?: {
   return name.includes("kotshera") || name.includes("chaura maidan");
 }
 
+export function isDharampurMandiCollege(input?: {
+  collegeId?: string | null;
+  collegeName?: string | null;
+  collegeSlug?: string | null;
+}): boolean {
+  if (!input) return false;
+  const slug = String(input.collegeSlug || "").trim().toLowerCase();
+  const name = String(input.collegeName || "").trim().toLowerCase();
+  if (slug === "dsr-gdc-dharampur-mandi") {
+    return true;
+  }
+  return (
+    name.includes("sarvepalli") ||
+    name.includes("radhakrishnan") ||
+    name.includes("175040") ||
+    (name.includes("dharampur") && name.includes("mandi"))
+  );
+}
+
+export function getSubsidizedPartnerCollege(input?: {
+  collegeId?: string | null;
+  collegeName?: string | null;
+  collegeSlug?: string | null;
+}): SubsidizedPartnerCollege | null {
+  if (isKotsheraCollege(input)) return "kotshera";
+  if (isDharampurMandiCollege(input)) return "dharampur_mandi";
+  return null;
+}
+
+export function getPartnerCollegeLabel(partner: SubsidizedPartnerCollege): string {
+  return partner === "kotshera"
+    ? "Kotshera College"
+    : "Dr. Sarvepalli Radhakrishnan GDC Dharampur (Mandi)";
+}
+
 export function getKotsheraCollegeCode(): string {
   return String(process.env.KOTSHERA_COLLEGE_CODE || "KOTSHERA26").trim().toUpperCase();
+}
+
+export function getDharampurCollegeCode(): string {
+  return String(process.env.DHARAMPUR_COLLEGE_CODE || "DHARAMPUR26").trim().toUpperCase();
 }
 
 export function verifyKotsheraCollegeCode(code?: unknown): boolean {
   const expected = getKotsheraCollegeCode();
   if (!expected) return false;
   return String(code || "").trim().toUpperCase() === expected;
+}
+
+export function verifyDharampurCollegeCode(code?: unknown): boolean {
+  const expected = getDharampurCollegeCode();
+  if (!expected) return false;
+  return String(code || "").trim().toUpperCase() === expected;
+}
+
+export function verifyPartnerCollegeCode(
+  partner: SubsidizedPartnerCollege,
+  code?: unknown
+): boolean {
+  return partner === "kotshera"
+    ? verifyKotsheraCollegeCode(code)
+    : verifyDharampurCollegeCode(code);
 }
 
 export function getKotsheraRazorpayCredentials(): RazorpayCredentials | null {
