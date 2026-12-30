@@ -25,6 +25,16 @@ export function isKotsheraCollege(input?: {
   return name.includes("kotshera") || name.includes("chaura maidan");
 }
 
+export function getKotsheraCollegeCode(): string {
+  return String(process.env.KOTSHERA_COLLEGE_CODE || "KOTSHERA26").trim().toUpperCase();
+}
+
+export function verifyKotsheraCollegeCode(code?: unknown): boolean {
+  const expected = getKotsheraCollegeCode();
+  if (!expected) return false;
+  return String(code || "").trim().toUpperCase() === expected;
+}
+
 export function getKotsheraRazorpayCredentials(): RazorpayCredentials | null {
   const keyId = String(process.env.KOTSHERA_RAZORPAY_KEY_ID || "").trim();
   const keySecret = String(process.env.KOTSHERA_RAZORPAY_KEY_SECRET || "").trim();

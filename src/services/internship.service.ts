@@ -22,6 +22,8 @@ export interface GoogleSheetSyncInput {
   universityRollNumber?: string | null;
 }
 
+import { isKotsheraCollege, verifyKotsheraCollegeCode } from "./razorpay.service";
+
 export interface RegisterInternshipInput {
   studentName?: string | null;
   collegeId?: string | null;
@@ -34,6 +36,7 @@ export interface RegisterInternshipInput {
   universityRollNumber?: string | null;
   selectedPathwayId?: string | null;
   customProjectTitle?: string | null;
+  collegeAccessCode?: string | null;
 }
 
 export interface AdminInternshipCourseInput {
@@ -327,6 +330,14 @@ export const internshipService = {
     } else {
       if (resolvedCollegeName.length < 2 || resolvedCollegeName.length > 150) {
         throw new ValidationError("College name must be between 2 and 150 characters");
+      }
+    }
+
+    if (isKotsheraCollege({ collegeId: resolvedCollegeId, collegeName: resolvedCollegeName })) {
+      if (!verifyKotsheraCollegeCode(input.collegeAccessCode)) {
+        throw new ValidationError(
+          "Invalid Kotshera College access code. Please enter the code provided by your college coordinator."
+        );
       }
     }
 

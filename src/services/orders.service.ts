@@ -8,6 +8,7 @@ import {
   getKotsheraRazorpayCredentials,
   isKotsheraCollege,
   razorpayService,
+  verifyKotsheraCollegeCode,
 } from "./razorpay.service";
 import { authService } from "./auth.service";
 import { usersRepository } from "../repositories/users.repository";
@@ -150,6 +151,24 @@ export const ordersService = {
       }
 
       if (isKotshera && !hasCollegePricingOverride && item.itemType === "PATHWAY") {
+        // Verify Kotshera access code via metadata or saved Kotshera registration
+        let kotsheraAuthorized = verifyKotsheraCollegeCode(dto.metadata?.collegeAccessCode);
+        if (!kotsheraAuthorized) {
+          const regCheck = await pool.query(
+            `SELECT id FROM public.internship_registrations
+             WHERE user_id = $1
+               AND (college_id = 'clg_1788090533427_4l5ig' OR LOWER(college_name) LIKE '%kotshera%')
+             LIMIT 1`,
+            [user.id]
+          );
+          kotsheraAuthorized = Boolean(regCheck.rows[0]);
+        }
+        if (!kotsheraAuthorized) {
+          throw new ValidationError(
+            "Kotshera College access code is required for subsidized ₹800 enrollment."
+          );
+        }
+
         effectiveUnitPricePaise = 80000;
         hasCollegePricingOverride = true;
         overrideMeta = {
