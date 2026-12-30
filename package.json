@@ -8,9 +8,9 @@
   ],
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "npm run build -w @unisole/telegram-bot && tsc",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "npm run build -w @unisole/telegram-bot && tsc --noEmit",
     "check:boundaries": "node scripts/check-module-boundaries.mjs",
     "verify": "npm run typecheck && npm run check:boundaries && npm run test:school",
     "dev:school": "npm run dev -w @unisole/school",
