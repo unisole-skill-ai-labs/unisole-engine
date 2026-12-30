@@ -107,10 +107,12 @@ v2CommsRouter.get(
 
 // POST /api/v2/batches/:batchId/broadcasts
 v2CommsRouter.post(
-  "/broadcasts",
+  "/",
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId } = req.params;
     const title = String(req.body?.title || "").trim();
     const body = String(req.body?.message || req.body?.body || "").trim();
+    const channel = String(req.body?.channel || "In-App + Telegram");
     if (!title || !body) {
       throw new ValidationError("Broadcast title and message are required.");
     }
@@ -122,7 +124,35 @@ v2CommsRouter.post(
        RETURNING id, title, body AS message, priority, created_at AS "sentAt"`,
       [id, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
     );
-    res.status(201).json({ broadcast: ins.rows[0] });
+
+    let telegramDelivery: Record<string, any> | null = null;
+    if (channel !== "In-App Only") {
+      try {
+        const port = process.env.PORT || "3000";
+        const authHeader = req.headers.authorization || "";
+        const tgRes = await fetch(
+          `http://127.0.0.1:${port}/api/telegram-bot/batches/${encodeURIComponent(batchId)}/notify`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(authHeader ? { Authorization: authHeader } : {}),
+            },
+            body: JSON.stringify({
+              alertType: "custom",
+              topic: title,
+              note: body,
+            }),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        telegramDelivery = await tgRes.json().catch(() => ({ status: tgRes.status }));
+      } catch (tgErr: any) {
+        telegramDelivery = { skipped: true, reason: tgErr?.message || "Telegram module unavailable" };
+      }
+    }
+
+    res.status(201).json({ broadcast: ins.rows[0], telegramDelivery });
   })
 );
 
@@ -131,13 +161,34 @@ v2CommsRouter.get(
   "/broadcasts/telegram",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { members } = await batchesService.getRoster(req.params.batchId);
+    const userIds = members.map((m) => m.userId);
+    let linkedSet = new Set<string>();
+    let handleMap = new Map<string, string>();
+
+    if (userIds.length > 0) {
+      try {
+        const tgRes = await pool.query<{ id: string; telegram_username: string | null }>(
+          `SELECT id, telegram_username FROM public.users
+           WHERE id = ANY($1::varchar[]) AND telegram_chat_id IS NOT NULL`,
+          [userIds]
+        );
+        for (const r of tgRes.rows) {
+          linkedSet.add(r.id);
+          if (r.telegram_username) handleMap.set(r.id, `@${r.telegram_username.replace(/^@/, "")}`);
+        }
+      } catch {
+        // telegram_chat_id / telegram_username columns exist only when @unisole/telegram-bot has initialized
+      }
+    }
+
     res.json({
       students: members.map((s) => ({
         studentId: s.userId,
         name: s.studentName,
         rollNumber: s.universityRollNumber,
         phone: s.studentPhone,
-        telegramVerified: false,
+        telegramVerified: linkedSet.has(s.userId),
+        telegramHandle: handleMap.get(s.userId) || null,
       })),
     });
   })
