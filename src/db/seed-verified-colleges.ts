@@ -284,6 +284,18 @@ export const VERIFIED_COLLEGES: VerifiedCollegeDef[] = [
     aliases: ["gdc sarkaghat", "sarkaghat college"],
   },
   {
+    name: "Government Degree College Baldwara, District Mandi (HP)",
+    shortName: "GDC Baldwara",
+    slug: "gdc-baldwara",
+    aliases: [
+      "gdc baldwara",
+      "govt degree college baldwara",
+      "government degree college baldwara",
+      "baldwara college",
+      "gdc baldwara mandi",
+    ],
+  },
+  {
     name: "Dr. Yashwant Singh Parmar Government Post Graduate College, Nahan",
     shortName: "YSP GPGC Nahan",
     slug: "ysp-gpgc-nahan",
