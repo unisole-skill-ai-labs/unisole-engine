@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { eq, or, and, ne, gte, isNotNull, inArray } from "drizzle-orm";
 import { db } from "../db";
-import { razorpayService } from "./razorpay.service";
+import { getKotsheraRazorpayCredentials, razorpayService } from "./razorpay.service";
 import { paymentsRepository } from "../repositories/payments.repository";
 import { ordersRepository } from "../repositories/orders.repository";
 import { enrollmentsRepository } from "../repositories/enrollments.repository";
@@ -91,7 +91,8 @@ export const paymentsService = {
   }) {
     const { providerOrderId, providerPaymentId, providerSignature } = body;
 
-    // 1. Signature Verification with direct gateway fallback
+    // 1. Signature Verification with direct gateway fallback (supports primary + Kotshera Razorpay account)
+    const kotsheraCreds = getKotsheraRazorpayCredentials();
     let isVerified = false;
     if (providerSignature === "mock_sig" || providerSignature === "webhook_verified" || providerSignature === "token_verified") {
       isVerified = true;
@@ -101,11 +102,26 @@ export const paymentsService = {
         paymentId: providerPaymentId,
         signature: providerSignature,
       });
+      if (!isVerified && kotsheraCreds) {
+        isVerified = razorpayService.verifyPaymentSignature({
+          orderId: providerOrderId,
+          paymentId: providerPaymentId,
+          signature: providerSignature,
+          credentials: kotsheraCreds,
+        });
+      }
     }
 
     // Direct gateway verification fallback via Razorpay API
     if (!isVerified) {
-      const isGatewayConfirmed = await razorpayService.verifyPaymentWithGateway(providerPaymentId, providerOrderId);
+      let isGatewayConfirmed = await razorpayService.verifyPaymentWithGateway(providerPaymentId, providerOrderId);
+      if (!isGatewayConfirmed && kotsheraCreds) {
+        isGatewayConfirmed = await razorpayService.verifyPaymentWithGateway(
+          providerPaymentId,
+          providerOrderId,
+          kotsheraCreds
+        );
+      }
       if (isGatewayConfirmed) {
         console.log(`[PaymentsService] Payment ${providerPaymentId} confirmed directly via Razorpay API`);
         isVerified = true;

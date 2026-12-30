@@ -1,12 +1,53 @@
 import Razorpay from "razorpay";
 import crypto from "crypto";
 
+export interface RazorpayCredentials {
+  keyId: string;
+  keySecret: string;
+  webhookSecret?: string;
+}
+
 const DEFAULT_KEY_ID = "rzp_live_TZ6USoYRgfUZsQ";
 const DEFAULT_KEY_SECRET = "qA2dxVKo42d4n9rHrDKYujUh";
 
-function getClient(): Razorpay | null {
-  const keyId = process.env.RAZORPAY_KEY_ID || DEFAULT_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET || DEFAULT_KEY_SECRET;
+export function isKotsheraCollege(input?: {
+  collegeId?: string | null;
+  collegeName?: string | null;
+  collegeSlug?: string | null;
+}): boolean {
+  if (!input) return false;
+  const id = String(input.collegeId || "").trim().toLowerCase();
+  const slug = String(input.collegeSlug || "").trim().toLowerCase();
+  const name = String(input.collegeName || "").trim().toLowerCase();
+  if (id === "clg_1788090533427_4l5ig" || slug === "rggdc-kotshera-shimla") {
+    return true;
+  }
+  return name.includes("kotshera") || name.includes("chaura maidan");
+}
+
+export function getKotsheraCollegeCode(): string {
+  return String(process.env.KOTSHERA_COLLEGE_CODE || "KOTSHERA26").trim().toUpperCase();
+}
+
+export function verifyKotsheraCollegeCode(code?: unknown): boolean {
+  const expected = getKotsheraCollegeCode();
+  if (!expected) return false;
+  return String(code || "").trim().toUpperCase() === expected;
+}
+
+export function getKotsheraRazorpayCredentials(): RazorpayCredentials | null {
+  const keyId = String(process.env.KOTSHERA_RAZORPAY_KEY_ID || "").trim();
+  const keySecret = String(process.env.KOTSHERA_RAZORPAY_KEY_SECRET || "").trim();
+  const webhookSecret = String(process.env.KOTSHERA_RAZORPAY_WEBHOOK_SECRET || "").trim() || undefined;
+  if (keyId && keySecret) {
+    return { keyId, keySecret, webhookSecret };
+  }
+  return null;
+}
+
+function getClient(creds?: RazorpayCredentials | null): Razorpay | null {
+  const keyId = creds?.keyId || process.env.RAZORPAY_KEY_ID || DEFAULT_KEY_ID;
+  const keySecret = creds?.keySecret || process.env.RAZORPAY_KEY_SECRET || DEFAULT_KEY_SECRET;
 
   if (keyId && keySecret) {
     return new Razorpay({
@@ -18,12 +59,12 @@ function getClient(): Razorpay | null {
 }
 
 export const razorpayService = {
-  getKeyId(): string {
-    return process.env.RAZORPAY_KEY_ID || DEFAULT_KEY_ID;
+  getKeyId(creds?: RazorpayCredentials | null): string {
+    return creds?.keyId || process.env.RAZORPAY_KEY_ID || DEFAULT_KEY_ID;
   },
 
-  getKeySecret(): string {
-    return process.env.RAZORPAY_KEY_SECRET || DEFAULT_KEY_SECRET;
+  getKeySecret(creds?: RazorpayCredentials | null): string {
+    return creds?.keySecret || process.env.RAZORPAY_KEY_SECRET || DEFAULT_KEY_SECRET;
   },
 
   isConfigured(): boolean {
@@ -38,9 +79,11 @@ export const razorpayService = {
     currency?: string;
     receipt: string;
     notes?: Record<string, any>;
-  }): Promise<{ id: string; amount: number; currency: string }> {
-    const { amountPaise, currency = "INR", receipt, notes = {} } = params;
-    const client = getClient();
+    credentials?: RazorpayCredentials | null;
+  }): Promise<{ id: string; amount: number; currency: string; keyId: string }> {
+    const { amountPaise, currency = "INR", receipt, notes = {}, credentials } = params;
+    const client = getClient(credentials);
+    const activeKeyId = this.getKeyId(credentials);
 
     if (client) {
       try {
@@ -57,6 +100,7 @@ export const razorpayService = {
           id: order.id,
           amount: Number(order.amount),
           currency: order.currency,
+          keyId: activeKeyId,
         };
       } catch (error: any) {
         console.error("[RazorpayService] Order creation error:", error);
@@ -69,6 +113,7 @@ export const razorpayService = {
       id: `order_${crypto.randomBytes(8).toString("hex")}`,
       amount: amountPaise,
       currency,
+      keyId: activeKeyId,
     };
   },
 
@@ -79,8 +124,9 @@ export const razorpayService = {
     orderId: string;
     paymentId: string;
     signature: string;
+    credentials?: RazorpayCredentials | null;
   }): boolean {
-    const secret = this.getKeySecret();
+    const secret = this.getKeySecret(params.credentials);
     if (!secret) return true;
 
     try {
@@ -97,19 +143,26 @@ export const razorpayService = {
   },
 
   /**
-   * Verify Razorpay Webhook signature
+   * Verify Razorpay Webhook signature (checks default secret, then Kotshera webhook secret if configured)
    */
   verifyWebhookSignature(rawBody: string | Buffer, signature: string): boolean {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || this.getKeySecret();
-    if (!webhookSecret) return true;
+    const primarySecret = process.env.RAZORPAY_WEBHOOK_SECRET || this.getKeySecret();
+    const kotsheraCreds = getKotsheraRazorpayCredentials();
+    const secretsToTry = [
+      primarySecret,
+      kotsheraCreds?.webhookSecret || kotsheraCreds?.keySecret || "",
+    ].filter(Boolean);
+
+    if (secretsToTry.length === 0) return true;
 
     try {
-      const generatedSignature = crypto
-        .createHmac("sha256", webhookSecret)
-        .update(rawBody)
-        .digest("hex");
-
-      return generatedSignature === signature;
+      return secretsToTry.some((sec) => {
+        const generatedSignature = crypto
+          .createHmac("sha256", sec)
+          .update(rawBody)
+          .digest("hex");
+        return generatedSignature === signature;
+      });
     } catch (err) {
       console.error("[RazorpayService] Webhook signature verification exception:", err);
       return false;
@@ -120,8 +173,12 @@ export const razorpayService = {
    * Authoritative verification directly via Razorpay Gateway API.
    * Fetches payment record from Razorpay servers to verify capture/authorization status.
    */
-  async verifyPaymentWithGateway(paymentId: string, expectedOrderId?: string): Promise<boolean> {
-    const client = getClient();
+  async verifyPaymentWithGateway(
+    paymentId: string,
+    expectedOrderId?: string,
+    credentials?: RazorpayCredentials | null
+  ): Promise<boolean> {
+    const client = getClient(credentials);
     if (!client) {
       console.warn("[RazorpayService] Cannot query gateway directly: client not initialized");
       return false;

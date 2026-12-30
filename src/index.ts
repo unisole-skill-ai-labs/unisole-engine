@@ -11,6 +11,7 @@ import { Server as SocketIOServer } from "socket.io";
 import { authRouter } from "./routes/auth";
 import { adminRouter } from "./routes/admin";
 import { lmsRouter } from "./routes/lms";
+import { collegeRouter } from "./routes/college";
 import { publicRouter } from "./routes/public";
 import { webhooksRouter } from "./routes/webhooks";
 import { iaptRouter } from "./routes/iapt";
@@ -92,6 +93,7 @@ app.get("/api/platform/modules", (_req, res) => res.json({ status: "ok", modules
 app.use("/api/auth", authRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/lms", lmsRouter);
+app.use("/api/college", collegeRouter);
 app.use("/api/smartboard", smartboardRouter);
 app.use("/api/public", publicRouter);
 app.use("/api/orders", ordersRouter);

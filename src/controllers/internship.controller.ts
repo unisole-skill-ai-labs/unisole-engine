@@ -55,6 +55,7 @@ export const internshipController = {
         universityRollNumber: typeof body.universityRollNumber === "string" ? body.universityRollNumber : null,
         selectedPathwayId: typeof body.selectedPathwayId === "string" ? body.selectedPathwayId : null,
         customProjectTitle: typeof body.customProjectTitle === "string" ? body.customProjectTitle : null,
+        collegeAccessCode: typeof body.collegeAccessCode === "string" ? body.collegeAccessCode : null,
       });
 
       res.status(200).json(result);

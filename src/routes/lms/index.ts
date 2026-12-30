@@ -24,16 +24,45 @@ import { lmsController } from "../../controllers/lms.controller";
 import { mentorshipController } from "../../controllers/mentorship.controller";
 import { enrollmentsController } from "../../controllers/enrollments.controller";
 import { notificationsService } from "../../services/notifications.service";
+import { noticesService } from "../../services/notices.service";
 import { paymentsController } from "../../controllers/payments.controller";
 import { validateBody } from "../../middleware/validate";
 import { attendanceService } from "../../services/attendance.service";
 import { assignmentDoubtsService } from "../../services/assignment-doubts.service";
+import { logbookService } from "../../services/logbook.service";
+import { logbookExportService } from "../../services/logbook-pdf.service";
+import { batchesService } from "../../services/batches.service";
+import { reportsService } from "../../services/reports.service";
+import {
+  assertInternshipEligible,
+  getInternshipEligibility,
+} from "../../services/internship-eligibility.service";
 import { extractUserRoles } from "../../utils/admin-roles";
 
 export const lmsRouter: Router = Router();
 
 const canManageCalendar = requireRole(["SUPER_ADMIN", "ADMIN", "COURSE_MANAGER", "PROGRAM_MANAGER"]);
 const canReviewSubmissions = requireRole(["SUPER_ADMIN", "ADMIN", "MENTOR"]);
+const canManageBatches = requireRole([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "MENTOR",
+  "PROGRAM_MANAGER",
+  "COURSE_MANAGER",
+]);
+const canWriteBatches = requireRole([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "PROGRAM_MANAGER",
+]);
+
+function isMentorOnlyUser(user: any): boolean {
+  const roles = extractUserRoles(user);
+  const isElevated = roles.some((r) =>
+    ["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"].includes(r)
+  );
+  return roles.includes("MENTOR") && !isElevated;
+}
 
 const submissionUploadLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -334,6 +363,23 @@ lmsRouter.get("/mentor/cockpit", lmsController.getMentorCockpit);
 
 // Course Assignments Studio (Practice vs Test)
 lmsRouter.get("/assignments", lmsController.getAssignments);
+// General Mentor Doubts (Student Ask Mentor -> Mentor /admin/doubts inbox)
+lmsRouter.get(
+  "/doubts",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubts = await assignmentDoubtsService.listAllMyDoubts(req.user!.id);
+    res.json({ doubts });
+  })
+);
+lmsRouter.post(
+  "/doubts",
+  validateBody({ required: ["doubtText"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const doubt = await assignmentDoubtsService.createGeneralDoubt(req.user!.id, req.body);
+    res.status(201).json({ doubt });
+  })
+);
+
 lmsRouter.get(
   "/assignments/doubts/admin",
   canReviewSubmissions,
@@ -477,12 +523,359 @@ lmsRouter.post(
   })
 );
 
+// Notices addressed to the logged-in learner/user role(s)
+lmsRouter.get(
+  "/notices",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const limit = Number(req.query.limit) || 50;
+    const data = await noticesService.getInbox(req.user!.id, roles, limit);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/notices/:id/read",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const updated = await noticesService.markRead(req.user!.id, roles, req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: "Notice not found" });
+      return;
+    }
+    res.json(updated);
+  })
+);
+
+lmsRouter.post(
+  "/notices/read-all",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const roles = extractUserRoles(req.user);
+    const result = await noticesService.markAllRead(req.user!.id, roles);
+    res.json(result);
+  })
+);
+
 // Live Class Attendance
 lmsRouter.get(
   "/attendance",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const pathway = typeof req.query.pathway === "string" ? req.query.pathway : undefined;
     const data = await attendanceService.getStudentAttendance(req.user!.id, pathway);
+    res.json(data);
+  })
+);
+
+// NEP Digital Logbook (120 Hours)
+lmsRouter.get(
+  "/logbook",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await logbookService.listStudentEntries(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/checklist",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await logbookExportService.getStudentChecklist(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/export-pdf",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const requestedUserId = typeof req.query.userId === "string" ? req.query.userId : undefined;
+    const roles = extractUserRoles(req.user);
+    const isStaff = roles.some((r) =>
+      ["SUPER_ADMIN", "ADMIN", "MENTOR", "PROGRAM_MANAGER", "COURSE_MANAGER"].includes(r)
+    );
+    const targetUserId = isStaff && requestedUserId ? requestedUserId : req.user!.id;
+    if (isMentorOnlyUser(req.user) && targetUserId !== req.user!.id) {
+      await logbookService.assertMentorOwnsStudent(req.user!.id, targetUserId);
+    }
+    const inline = req.query.inline === "1";
+
+    const { buffer, filename } = await logbookExportService.generateLogbookPdf({
+      studentUserId: targetUserId,
+      pathwayId,
+    });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `${inline ? "inline" : "attachment"}; filename="${filename}"`
+    );
+    res.send(buffer);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/export-batch-xlsx",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batchId = typeof req.query.batchId === "string" ? req.query.batchId : undefined;
+    if (isMentorOnlyUser(req.user)) {
+      if (!batchId) {
+        res.status(403).json({ error: "Mentors must specify one of their assigned batches." });
+        return;
+      }
+      const batch = await batchesService.getBatchById(batchId);
+      if (batch.mentorId !== req.user!.id) {
+        res.status(403).json({ error: "Forbidden: You can only export your own assigned batches." });
+        return;
+      }
+    }
+    const { buffer, filename } = await logbookExportService.generateBatchExcelById(batchId);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(buffer);
+  })
+);
+
+lmsRouter.get(
+  "/logbook/review",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await logbookService.listReviewEntries({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+      mentorUserId: isMentorOnlyUser(req.user) ? req.user!.id : undefined,
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/logbook",
+  validateBody({ required: ["pathwayId", "weekNumber", "entryDate", "hoursCompleted", "summary"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id, String(req.body.pathwayId || ""));
+    const data = await logbookService.createEntry(req.user!.id, req.body);
+    res.status(201).json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/logbook/:id/verify",
+  canReviewSubmissions,
+  validateBody({ required: ["status"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      await logbookService.assertMentorOwnsEntry(req.user!.id, req.params.id);
+    }
+    const data = await logbookService.verifyEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/logbook/:id/admin",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      await logbookService.assertMentorOwnsEntry(req.user!.id, req.params.id);
+    }
+    const data = await logbookService.adminUpdateEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/logbook/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(
+      req.user!.id,
+      typeof req.body?.pathwayId === "string" ? req.body.pathwayId : undefined
+    );
+    const data = await logbookService.updateEntry(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/logbook/:id",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id);
+    const data = await logbookService.deleteEntry(req.user!.id, req.params.id);
+    res.json(data);
+  })
+);
+
+// Internship Batches & Roster (40–50 students / batch)
+lmsRouter.get(
+  "/batches/my-batch",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.listMyBatches(req.user!.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches/unassigned-students",
+  canWriteBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.listUnassignedStudents({
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      college: typeof req.query.college === "string" ? req.query.college : undefined,
+      program: typeof req.query.program === "string" ? req.query.program : undefined,
+      includeUnpaid: req.query.includeUnpaid === "true" || req.query.includeUnpaid === "1",
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const mentorOnly = isMentorOnlyUser(req.user);
+    const data = await batchesService.listBatches({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      collegeId: typeof req.query.collegeId === "string" ? req.query.collegeId : undefined,
+      mentorId: mentorOnly
+        ? req.user!.id
+        : typeof req.query.mentorId === "string"
+        ? req.query.mentorId
+        : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/batches",
+  canWriteBatches,
+  validateBody({ required: ["name"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.createBatch(req.body);
+    res.status(201).json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/batches/:id",
+  canWriteBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.updateBatch(req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/batches/:id",
+  canWriteBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.deleteBatch(req.params.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/batches/:id/roster",
+  canManageBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    if (isMentorOnlyUser(req.user)) {
+      const batch = await batchesService.getBatchById(req.params.id);
+      if (batch.mentorId !== req.user!.id) {
+        res.status(403).json({ error: "Forbidden: You can only view students in your own batches." });
+        return;
+      }
+    }
+    const data = await batchesService.getRoster(req.params.id);
+    res.json(data);
+  })
+);
+
+lmsRouter.post(
+  "/batches/:id/roster",
+  canWriteBatches,
+  validateBody({ required: ["userIds"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.assignStudents(req.params.id, req.user!.id, req.body.userIds);
+    res.json(data);
+  })
+);
+
+lmsRouter.delete(
+  "/batches/:id/roster/:userId",
+  canWriteBatches,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await batchesService.removeStudent(req.params.id, req.params.userId);
+    res.json(data);
+  })
+);
+
+// HPU NEP 2025 Internship Reports & Marks (50 Report + 50 Viva)
+lmsRouter.get(
+  "/reports/template",
+  asyncHandler(async (_req: CustomRequest, res: Response) => {
+    res.json(reportsService.getTemplate());
+  })
+);
+
+lmsRouter.get(
+  "/reports/me",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const pathwayId = typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined;
+    const data = await reportsService.listStudentReports(req.user!.id, pathwayId);
+    res.json(data);
+  })
+);
+
+lmsRouter.put(
+  "/reports/me",
+  validateBody({ required: ["pathwayId"] }),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertInternshipEligible(req.user!.id, String(req.body.pathwayId || ""));
+    const data = await reportsService.upsertStudentReport(req.user!.id, req.body);
+    res.json(data);
+  })
+);
+
+lmsRouter.get(
+  "/reports/review",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await reportsService.listReviewReports({
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      batchId: typeof req.query.batchId === "string" ? req.query.batchId : undefined,
+      userId: typeof req.query.userId === "string" ? req.query.userId : undefined,
+      limit: req.query.limit !== undefined ? Number(req.query.limit) : undefined,
+    });
+    res.json(data);
+  })
+);
+
+lmsRouter.patch(
+  "/reports/:id/evaluate",
+  canReviewSubmissions,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await reportsService.evaluateReport(req.user!.id, req.params.id, req.body);
+    res.json(data);
+  })
+);
+
+// NEP Internship Eligibility (₹988 paid `internship-*` pathways only)
+lmsRouter.get(
+  "/internship-eligibility",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await getInternshipEligibility(req.user!.id);
     res.json(data);
   })
 );

@@ -3,7 +3,13 @@ import { eq } from "drizzle-orm";
 import { db, pool } from "../db";
 import { ordersRepository, ListOrdersFilter } from "../repositories/orders.repository";
 import { pricingService } from "./pricing.service";
-import { razorpayService } from "./razorpay.service";
+import { collegePricingService } from "./college-pricing.service";
+import {
+  getKotsheraRazorpayCredentials,
+  isKotsheraCollege,
+  razorpayService,
+  verifyKotsheraCollegeCode,
+} from "./razorpay.service";
 import { authService } from "./auth.service";
 import { usersRepository } from "../repositories/users.repository";
 import { paymentsRepository } from "../repositories/payments.repository";
@@ -98,6 +104,8 @@ export const ordersService = {
       metadata: Record<string, any>;
     }> = [];
 
+    const studentCollegeId = await collegePricingService.getStudentCollegeId(user.id);
+    let hasCollegePricingOverride = false;
     let calculatedTotalPaise = 0;
 
     for (const item of dto.items) {
@@ -114,7 +122,82 @@ export const ordersService = {
         throw new ConflictError(`You are already actively enrolled in: ${priceInfo.title}`);
       }
 
-      const lineTotal = priceInfo.pricePaise * qty;
+      // Server-side college-specific pricing override (never trust client price)
+      let effectiveUnitPricePaise = priceInfo.pricePaise;
+      let overrideMeta: Record<string, any> = {};
+      const resolvedCollegeId = studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null);
+      const isKotshera = isKotsheraCollege({
+        collegeId: resolvedCollegeId,
+        collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
+      });
+
+      if (item.itemType === "PATHWAY" && resolvedCollegeId) {
+        const override = await collegePricingService.resolveEffectivePrice({
+          collegeId: resolvedCollegeId,
+          itemId: item.itemId,
+        });
+        if (override) {
+          effectiveUnitPricePaise = override.pricePaise;
+          hasCollegePricingOverride = true;
+          overrideMeta = {
+            collegePricingOverrideId: override.id,
+            collegePricingLabel: override.label,
+            collegePricingCollegeId: override.collegeId,
+            originalPricePaise: priceInfo.pricePaise,
+            gstInclusiveBasePaise: override.basePaise,
+            gstInclusiveTaxPaise: override.gstPaise,
+          };
+        }
+      }
+
+      if (isKotshera && !hasCollegePricingOverride && item.itemType === "PATHWAY") {
+        // Verify Kotshera access code via metadata or saved Kotshera registration
+        let kotsheraAuthorized = verifyKotsheraCollegeCode(dto.metadata?.collegeAccessCode);
+        if (!kotsheraAuthorized) {
+          const regCheck = await pool.query(
+            `SELECT id FROM public.internship_registrations
+             WHERE user_id = $1
+               AND (college_id = 'clg_1788090533427_4l5ig' OR LOWER(college_name) LIKE '%kotshera%')
+             LIMIT 1`,
+            [user.id]
+          );
+          kotsheraAuthorized = Boolean(regCheck.rows[0]);
+        }
+        if (!kotsheraAuthorized) {
+          throw new ValidationError(
+            "Kotshera College access code is required for subsidized ₹800 enrollment."
+          );
+        }
+
+        effectiveUnitPricePaise = 80000;
+        hasCollegePricingOverride = true;
+        overrideMeta = {
+          collegePricingLabel: "Kotshera College Subsidized Fee (₹188 borne by college/organization)",
+          collegePricingCollegeId: resolvedCollegeId || "clg_1788090533427_4l5ig",
+          originalPricePaise: priceInfo.pricePaise,
+          subsidizedPaise: Math.max(0, priceInfo.pricePaise - 80000),
+          gstInclusiveBasePaise: 67797,
+          gstInclusiveTaxPaise: 12203,
+        };
+      }
+
+      // Staging-only Rs 11 test fee for Kotshera live Razorpay verification
+      if (
+        isKotshera &&
+        item.itemType === "PATHWAY" &&
+        String(process.env.ALLOW_MOCK_OTP || "").toLowerCase() === "true"
+      ) {
+        effectiveUnitPricePaise = 1100;
+        hasCollegePricingOverride = true;
+        overrideMeta = {
+          ...overrideMeta,
+          collegePricingLabel: "Kotshera College Staging Test Fee (₹11)",
+          gstInclusiveBasePaise: 932,
+          gstInclusiveTaxPaise: 168,
+        };
+      }
+
+      const lineTotal = effectiveUnitPricePaise * qty;
       calculatedTotalPaise += lineTotal;
 
       resolvedItems.push({
@@ -122,17 +205,22 @@ export const ordersService = {
         itemId: item.itemId,
         itemTitle: priceInfo.title,
         quantity: qty,
-        unitPricePaise: priceInfo.pricePaise,
+        unitPricePaise: effectiveUnitPricePaise,
         totalPricePaise: lineTotal,
-        metadata: item.metadata || {},
+        metadata: { ...(item.metadata || {}), ...overrideMeta },
       });
     }
 
-    // 2. Evaluate Coupon if provided
+    // 2. Evaluate Coupon if provided (strictly NO stacking with college partner pricing)
     let discountAmountPaise = 0;
     let validatedCouponCode: string | null = null;
 
     if (dto.couponCode && dto.couponCode.trim()) {
+      if (hasCollegePricingOverride) {
+        throw new ValidationError(
+          "Promo codes cannot be combined with special college partner pricing."
+        );
+      }
       const couponEval = await pricingService.evaluateCoupon(
         dto.couponCode.trim(),
         resolvedItems.map((ri) => ({
@@ -158,21 +246,31 @@ export const ordersService = {
     const randomHex = crypto.randomBytes(3).toString("hex").toUpperCase();
     const orderNumber = `ORD-${dateStr}-${randomHex}`;
 
+    const kotsheraCheckout = isKotsheraCollege({
+      collegeId: studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null),
+      collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
+    });
+    const kotsheraCreds = kotsheraCheckout ? getKotsheraRazorpayCredentials() : null;
+
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
+    let activeKeyId = razorpayService.getKeyId(kotsheraCreds);
     if (finalAmountPaise > 0) {
       try {
         const rzpOrder = await razorpayService.createOrder({
           amountPaise: finalAmountPaise,
           currency: "INR",
           receipt: orderNumber,
+          credentials: kotsheraCreds,
           notes: {
             orderNumber,
             userId: user.id,
             customerPhone,
             itemCount: resolvedItems.length,
+            ...(kotsheraCreds ? { razorpayAccount: "KOTSHERA" } : {}),
           },
         });
         razorpayOrderId = rzpOrder.id;
+        activeKeyId = rzpOrder.keyId;
       } catch (rzpErr: any) {
         console.error("[OrdersService] Razorpay order creation failed:", rzpErr);
         throw new ValidationError(`Payment gateway error: ${rzpErr.message || "Failed to initialize order with Razorpay"}`);
@@ -195,7 +293,10 @@ export const ordersService = {
         couponCode: validatedCouponCode || undefined,
         razorpayOrderId,
         notes: dto.notes || null,
-        metadata: dto.metadata || {},
+        metadata: {
+          ...(dto.metadata || {}),
+          ...(kotsheraCreds ? { razorpayAccount: "KOTSHERA" } : {}),
+        },
       },
       resolvedItems
     );
@@ -225,7 +326,7 @@ export const ordersService = {
         customerName,
         customerEmail,
         customerPhone,
-        keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY || "",
+        keyId: activeKeyId,
       },
     };
   },
@@ -518,12 +619,23 @@ export const ordersService = {
     const customerPhone = order.customerPhone || user?.phone || "";
     const orderNumber = order.orderNumber || `ORD-${order.id}`;
 
+    const orderMeta = (order.metadata || {}) as Record<string, any>;
+    const isKotsheraOrder =
+      orderMeta.razorpayAccount === "KOTSHERA" ||
+      isKotsheraCollege({
+        collegeId: orderMeta.collegeId || user?.collegeId || null,
+        collegeName: orderMeta.collegeName || null,
+      });
+    const retryCreds = isKotsheraOrder ? getKotsheraRazorpayCredentials() : null;
+
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
+    let retryKeyId = razorpayService.getKeyId(retryCreds);
     try {
       const rzpOrder = await razorpayService.createOrder({
         amountPaise: Number(order.totalPaise),
         currency: order.currency || "INR",
         receipt: `${orderNumber}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+        credentials: retryCreds,
         notes: {
           orderId: order.id,
           orderNumber,
@@ -533,6 +645,7 @@ export const ordersService = {
         },
       });
       razorpayOrderId = rzpOrder.id;
+      retryKeyId = rzpOrder.keyId;
     } catch (rzpErr: any) {
       console.error("[OrdersService] Razorpay due order creation failed:", rzpErr);
       throw new ValidationError(
@@ -570,7 +683,7 @@ export const ordersService = {
         customerName,
         customerEmail,
         customerPhone,
-        keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY || "",
+        keyId: retryKeyId,
       },
     };
   },

@@ -57,6 +57,34 @@
       "when": 1795640000000,
       "tag": "0008_lesson_hls_video",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798193000000,
+      "tag": "0009_internship_logbook_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0010_internship_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798205000000,
+      "tag": "0011_internship_reports_marks",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798444000000,
+      "tag": "0012_college_pricing_overrides",
+      "breakpoints": true
     }
   ]
 }

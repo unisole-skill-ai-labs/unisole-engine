@@ -17,6 +17,8 @@ import {
   jsonb,
   smallint,
   uuid,
+  date,
+  numeric,
 } from "drizzle-orm/pg-core";
 import { sql, InferSelectModel, InferInsertModel } from "drizzle-orm";
 
@@ -2834,6 +2836,77 @@ export type LeadSource =
   | "OTHER"
   | "SURVEY";
 
+export type LogbookStatus = "DRAFT" | "SUBMITTED" | "VERIFIED" | "NEEDS_REVISION";
+export type LogbookActivityType = "THEORY" | "PRACTICAL" | "FIELD_WORK";
+
+export const internshipLogbookEntries = pgTable(
+  "internship_logbook_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    batchId: varchar("batch_id", { length: 50 }),
+    weekNumber: smallint("week_number").notNull(),
+    entryDate: date("entry_date", { mode: "string" }).notNull(),
+    hoursCompleted: numeric("hours_completed", { precision: 5, scale: 2 }).notNull(),
+    activityType: varchar("activity_type", { length: 24 }).default("PRACTICAL").notNull(),
+    title: varchar("title", { length: 200 }),
+    learningOutcome: text("learning_outcome"),
+    location: varchar("location", { length: 200 }),
+    startTime: varchar("start_time", { length: 16 }),
+    endTime: varchar("end_time", { length: 16 }),
+    lessonId: varchar("lesson_id", { length: 50 }),
+    summary: text("summary").notNull(),
+    proofUrl: text("proof_url"),
+    status: varchar("status", { length: 24 }).default("DRAFT").notNull(),
+    verifiedBy: varchar("verified_by", { length: 50 }),
+    verifiedAt: timestamp("verified_at", { withTimezone: true, mode: "string" }),
+    reviewerNote: text("reviewer_note"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_internship_logbook_user_pathway").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.pathwayId.asc().nullsLast(),
+      table.weekNumber.asc().nullsLast(),
+      table.entryDate.asc().nullsLast()
+    ),
+    index("idx_internship_logbook_status").using(
+      "btree",
+      table.status.asc().nullsLast(),
+      table.updatedAt.desc().nullsLast()
+    ),
+    index("idx_internship_logbook_batch").using("btree", table.batchId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_logbook_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_logbook_pathway",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.verifiedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_logbook_verified_by",
+    }).onDelete("set null"),
+    check("chk_internship_logbook_week", sql`week_number >= 1 AND week_number <= 52`),
+    check("chk_internship_logbook_hours", sql`hours_completed > 0 AND hours_completed <= 168`),
+    check(
+      "chk_internship_logbook_status",
+      sql`status IN ('DRAFT', 'SUBMITTED', 'VERIFIED', 'NEEDS_REVISION')`
+    ),
+  ]
+);
+
 export const assignmentDoubts = pgTable(
   "assignment_doubts",
   {
@@ -2865,6 +2938,237 @@ export const assignmentDoubts = pgTable(
       columns: [table.userId],
       foreignColumns: [users.id],
       name: "fk_assignment_doubts_user",
+    }).onDelete("cascade"),
+  ]
+);
+
+// ============================================================
+// INTERNSHIP BATCHES & ROSTER (40–50 students / batch)
+// ============================================================
+
+export type InternshipBatchGrouping = "PROJECT" | "DOMAIN";
+export type InternshipBatchStatus = "DRAFT" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+
+export const internshipBatches = pgTable(
+  "internship_batches",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    name: varchar({ length: 160 }).notNull(),
+    groupingLevel: varchar("grouping_level", { length: 24 }).default("PROJECT").notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }),
+    collegeId: varchar("college_id", { length: 50 }),
+    mentorId: varchar("mentor_id", { length: 50 }),
+    supervisorId: varchar("supervisor_id", { length: 50 }),
+    capacity: smallint("capacity").default(45).notNull(),
+    meetingLink: varchar("meeting_link", { length: 500 }),
+    scheduleText: varchar("schedule_text", { length: 250 }),
+    status: varchar({ length: 24 }).default("ACTIVE").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_internship_batches_pathway").on(table.pathwayId),
+    index("idx_internship_batches_college").on(table.collegeId),
+    index("idx_internship_batches_mentor").on(table.mentorId),
+    index("idx_internship_batches_supervisor").on(table.supervisorId),
+    index("idx_internship_batches_status").on(table.status),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_batches_pathway",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.collegeId],
+      foreignColumns: [colleges.id],
+      name: "fk_internship_batches_college",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.mentorId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batches_mentor",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.supervisorId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batches_supervisor",
+    }).onDelete("set null"),
+    check("chk_internship_batches_grouping", sql`grouping_level IN ('PROJECT', 'DOMAIN')`),
+    check(
+      "chk_internship_batches_status",
+      sql`status IN ('DRAFT', 'ACTIVE', 'COMPLETED', 'ARCHIVED')`
+    ),
+    check("chk_internship_batches_capacity", sql`capacity >= 1 AND capacity <= 200`),
+  ]
+);
+
+export const internshipBatchMembers = pgTable(
+  "internship_batch_members",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    batchId: varchar("batch_id", { length: 50 }).notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    assignedBy: varchar("assigned_by", { length: 50 }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_internship_batch_member").on(table.batchId, table.userId),
+    index("idx_internship_batch_members_batch").on(table.batchId),
+    index("idx_internship_batch_members_user").on(table.userId),
+    foreignKey({
+      columns: [table.batchId],
+      foreignColumns: [internshipBatches.id],
+      name: "fk_internship_batch_members_batch",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_batch_members_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.assignedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_batch_members_assigned_by",
+    }).onDelete("set null"),
+  ]
+);
+
+// ============================================================
+// HPU NEP 2025 INTERNSHIP REPORTS & MARKS (50 Report + 50 Viva)
+// ============================================================
+
+export type InternshipReportStatus = "DRAFT" | "SUBMITTED" | "NEEDS_REVISION" | "APPROVED";
+
+export const internshipReports = pgTable(
+  "internship_reports",
+  {
+    id: uuid("id").defaultRandom().primaryKey().notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    pathwayId: varchar("pathway_id", { length: 50 }).notNull(),
+    batchId: varchar("batch_id", { length: 50 }),
+    reportTitle: varchar("report_title", { length: 250 }),
+    workProfile: text("work_profile"),
+    learningSummary: text("learning_summary"),
+    challengesFaced: text("challenges_faced"),
+    draftFileUrl: varchar("draft_file_url", { length: 1000 }),
+    status: varchar({ length: 24 }).default("DRAFT").notNull(),
+    reportMarks: numeric("report_marks", { precision: 5, scale: 2 }),
+    vivaMarks: numeric("viva_marks", { precision: 5, scale: 2 }),
+    externalMentorMarks: numeric("external_mentor_marks", { precision: 5, scale: 2 }),
+    totalMarks: numeric("total_marks", { precision: 5, scale: 2 }),
+    reviewerNote: text("reviewer_note"),
+    evaluatedBy: varchar("evaluated_by", { length: 50 }),
+    evaluatedAt: timestamp("evaluated_at", { withTimezone: true, mode: "string" }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_internship_reports_user_pathway").on(table.userId, table.pathwayId),
+    index("idx_internship_reports_status").on(table.status),
+    index("idx_internship_reports_pathway").on(table.pathwayId),
+    index("idx_internship_reports_batch").on(table.batchId),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_internship_reports_user",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.pathwayId],
+      foreignColumns: [pathways.id],
+      name: "fk_internship_reports_pathway",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.evaluatedBy],
+      foreignColumns: [users.id],
+      name: "fk_internship_reports_evaluated_by",
+    }).onDelete("set null"),
+    check(
+      "chk_internship_reports_status",
+      sql`status IN ('DRAFT', 'SUBMITTED', 'NEEDS_REVISION', 'APPROVED')`
+    ),
+    check(
+      "chk_internship_reports_report_marks",
+      sql`report_marks IS NULL OR (report_marks >= 0 AND report_marks <= 50)`
+    ),
+    check(
+      "chk_internship_reports_viva_marks",
+      sql`viva_marks IS NULL OR (viva_marks >= 0 AND viva_marks <= 50)`
+    ),
+    check(
+      "chk_internship_reports_external_marks",
+      sql`external_mentor_marks IS NULL OR (external_mentor_marks >= 0 AND external_mentor_marks <= 100)`
+    ),
+    check(
+      "chk_internship_reports_total_marks",
+      sql`total_marks IS NULL OR (total_marks >= 0 AND total_marks <= 100)`
+    ),
+  ]
+);
+
+export const notices = pgTable(
+  "notices",
+  {
+    id: varchar({ length: 64 }).primaryKey().notNull(),
+    senderId: varchar("sender_id", { length: 50 }).notNull(),
+    senderRole: varchar("sender_role", { length: 32 }).notNull(),
+    title: varchar({ length: 200 }).notNull(),
+    body: text().notNull(),
+    priority: varchar({ length: 16 }).default("NORMAL").notNull(),
+    targetRoles: text("target_roles").array().notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_notices_sender_created").on(table.senderId, table.createdAt),
+    index("idx_notices_active_created").on(table.isActive, table.createdAt),
+    foreignKey({
+      columns: [table.senderId],
+      foreignColumns: [users.id],
+      name: "fk_notices_sender",
+    }).onDelete("cascade"),
+    check(
+      "chk_notices_priority",
+      sql`priority IN ('NORMAL', 'IMPORTANT', 'URGENT')`
+    ),
+  ]
+);
+
+export const noticeReads = pgTable(
+  "notice_reads",
+  {
+    noticeId: varchar("notice_id", { length: 64 }).notNull(),
+    userId: varchar("user_id", { length: 50 }).notNull(),
+    readAt: timestamp("read_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.noticeId, table.userId], name: "pk_notice_reads" }),
+    index("idx_notice_reads_user").on(table.userId),
+    foreignKey({
+      columns: [table.noticeId],
+      foreignColumns: [notices.id],
+      name: "fk_notice_reads_notice",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "fk_notice_reads_user",
     }).onDelete("cascade"),
   ]
 );

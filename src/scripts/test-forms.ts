@@ -92,6 +92,7 @@ async function run() {
       schema: {
         version: 1,
         questions: [
+          { id: "sec_1", title: "Personal Info", type: "section", required: true },
           { id: "full_name", title: "Full Name", type: "short_text", required: true },
           { id: "topics", title: "Preferred Topics", type: "multi-select", required: true, options: ["GenAI", "Cloud"] },
           { id: "rating", title: "Rating", type: "rating", required: false },
@@ -131,8 +132,9 @@ async function run() {
     assert.strictEqual(responsesList.length, 1);
     assert.strictEqual(responsesList[0].name, "Asha Devi");
 
-    // 4. CSV Export includes question labels and formatted array answers
+    // 4. CSV Export includes question labels, excludes section headers, and formats array answers
     const csv = await formsService.exportCsv("campus-ai-feedback");
+    assert.ok(!csv.includes("Personal Info"), "section header must not appear in CSV export");
     assert.ok(csv.includes("Full Name,Preferred Topics,Rating"));
     assert.ok(csv.includes('"GenAI; Cloud"'));
 
