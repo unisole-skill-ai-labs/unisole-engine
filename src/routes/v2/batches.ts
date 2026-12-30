@@ -61,6 +61,22 @@ v2BatchesRouter.delete(
   })
 );
 
+// GET /api/v2/batches/:batchId/unassigned-students — Filter existing students by college, program, pathway, search
+v2BatchesRouter.get(
+  "/:batchId/unassigned-students",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const result = await batchesService.listUnassignedStudents({
+      batchId: req.params.batchId,
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      college: typeof req.query.college === "string" ? req.query.college : undefined,
+      program: typeof req.query.program === "string" ? req.query.program : undefined,
+      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
+      includeUnpaid: req.query.includeUnpaid === "true",
+    });
+    res.json({ students: result.students });
+  })
+);
+
 // GET /api/v2/batches/:batchId/students
 v2BatchesRouter.get(
   "/:batchId/students",
