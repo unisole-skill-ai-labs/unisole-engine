@@ -603,9 +603,12 @@ export const batchesService = {
          )
          AND ($3::varchar IS NULL OR
            COALESCE(ir.college_id, u.college_id) = $3::varchar OR
-           COALESCE(ir.college_name, c.name) = $3::varchar
+           COALESCE(ir.college_name, c.name, '') ILIKE '%' || $3::varchar || '%' OR
+           COALESCE(c.short_name, '') ILIKE '%' || $3::varchar || '%'
          )
-         AND ($4::varchar IS NULL OR COALESCE(ir.program_name, 'NEP Internship') = $4::varchar)
+         AND ($4::varchar IS NULL OR
+           COALESCE(ir.program_name, 'NEP Internship') ILIKE '%' || $4::varchar || '%'
+         )
          AND ($5::text IS NULL OR
            u.name ILIKE $5::text OR
            u.phone ILIKE $5::text OR
