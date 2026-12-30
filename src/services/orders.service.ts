@@ -4,7 +4,11 @@ import { db, pool } from "../db";
 import { ordersRepository, ListOrdersFilter } from "../repositories/orders.repository";
 import { pricingService } from "./pricing.service";
 import { collegePricingService } from "./college-pricing.service";
-import { razorpayService } from "./razorpay.service";
+import {
+  getKotsheraRazorpayCredentials,
+  isKotsheraCollege,
+  razorpayService,
+} from "./razorpay.service";
 import { authService } from "./auth.service";
 import { usersRepository } from "../repositories/users.repository";
 import { paymentsRepository } from "../repositories/payments.repository";
@@ -120,9 +124,15 @@ export const ordersService = {
       // Server-side college-specific pricing override (never trust client price)
       let effectiveUnitPricePaise = priceInfo.pricePaise;
       let overrideMeta: Record<string, any> = {};
-      if (item.itemType === "PATHWAY" && studentCollegeId) {
+      const resolvedCollegeId = studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null);
+      const isKotshera = isKotsheraCollege({
+        collegeId: resolvedCollegeId,
+        collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
+      });
+
+      if (item.itemType === "PATHWAY" && resolvedCollegeId) {
         const override = await collegePricingService.resolveEffectivePrice({
-          collegeId: studentCollegeId,
+          collegeId: resolvedCollegeId,
           itemId: item.itemId,
         });
         if (override) {
@@ -137,6 +147,19 @@ export const ordersService = {
             gstInclusiveTaxPaise: override.gstPaise,
           };
         }
+      }
+
+      if (isKotshera && !hasCollegePricingOverride && item.itemType === "PATHWAY") {
+        effectiveUnitPricePaise = 80000;
+        hasCollegePricingOverride = true;
+        overrideMeta = {
+          collegePricingLabel: "Kotshera College Subsidized Fee (₹188 borne by college/organization)",
+          collegePricingCollegeId: resolvedCollegeId || "clg_1788090533427_4l5ig",
+          originalPricePaise: priceInfo.pricePaise,
+          subsidizedPaise: Math.max(0, priceInfo.pricePaise - 80000),
+          gstInclusiveBasePaise: 67797,
+          gstInclusiveTaxPaise: 12203,
+        };
       }
 
       const lineTotal = effectiveUnitPricePaise * qty;
@@ -188,21 +211,31 @@ export const ordersService = {
     const randomHex = crypto.randomBytes(3).toString("hex").toUpperCase();
     const orderNumber = `ORD-${dateStr}-${randomHex}`;
 
+    const kotsheraCheckout = isKotsheraCollege({
+      collegeId: studentCollegeId || (dto.metadata?.collegeId ? String(dto.metadata.collegeId) : null),
+      collegeName: dto.metadata?.collegeName ? String(dto.metadata.collegeName) : null,
+    });
+    const kotsheraCreds = kotsheraCheckout ? getKotsheraRazorpayCredentials() : null;
+
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
+    let activeKeyId = razorpayService.getKeyId(kotsheraCreds);
     if (finalAmountPaise > 0) {
       try {
         const rzpOrder = await razorpayService.createOrder({
           amountPaise: finalAmountPaise,
           currency: "INR",
           receipt: orderNumber,
+          credentials: kotsheraCreds,
           notes: {
             orderNumber,
             userId: user.id,
             customerPhone,
             itemCount: resolvedItems.length,
+            ...(kotsheraCreds ? { razorpayAccount: "KOTSHERA" } : {}),
           },
         });
         razorpayOrderId = rzpOrder.id;
+        activeKeyId = rzpOrder.keyId;
       } catch (rzpErr: any) {
         console.error("[OrdersService] Razorpay order creation failed:", rzpErr);
         throw new ValidationError(`Payment gateway error: ${rzpErr.message || "Failed to initialize order with Razorpay"}`);
@@ -225,7 +258,10 @@ export const ordersService = {
         couponCode: validatedCouponCode || undefined,
         razorpayOrderId,
         notes: dto.notes || null,
-        metadata: dto.metadata || {},
+        metadata: {
+          ...(dto.metadata || {}),
+          ...(kotsheraCreds ? { razorpayAccount: "KOTSHERA" } : {}),
+        },
       },
       resolvedItems
     );
@@ -255,7 +291,7 @@ export const ordersService = {
         customerName,
         customerEmail,
         customerPhone,
-        keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY || "",
+        keyId: activeKeyId,
       },
     };
   },
@@ -548,12 +584,23 @@ export const ordersService = {
     const customerPhone = order.customerPhone || user?.phone || "";
     const orderNumber = order.orderNumber || `ORD-${order.id}`;
 
+    const orderMeta = (order.metadata || {}) as Record<string, any>;
+    const isKotsheraOrder =
+      orderMeta.razorpayAccount === "KOTSHERA" ||
+      isKotsheraCollege({
+        collegeId: orderMeta.collegeId || user?.collegeId || null,
+        collegeName: orderMeta.collegeName || null,
+      });
+    const retryCreds = isKotsheraOrder ? getKotsheraRazorpayCredentials() : null;
+
     let razorpayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
+    let retryKeyId = razorpayService.getKeyId(retryCreds);
     try {
       const rzpOrder = await razorpayService.createOrder({
         amountPaise: Number(order.totalPaise),
         currency: order.currency || "INR",
         receipt: `${orderNumber}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
+        credentials: retryCreds,
         notes: {
           orderId: order.id,
           orderNumber,
@@ -563,6 +610,7 @@ export const ordersService = {
         },
       });
       razorpayOrderId = rzpOrder.id;
+      retryKeyId = rzpOrder.keyId;
     } catch (rzpErr: any) {
       console.error("[OrdersService] Razorpay due order creation failed:", rzpErr);
       throw new ValidationError(
@@ -600,7 +648,7 @@ export const ordersService = {
         customerName,
         customerEmail,
         customerPhone,
-        keyId: process.env.RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY || "",
+        keyId: retryKeyId,
       },
     };
   },
