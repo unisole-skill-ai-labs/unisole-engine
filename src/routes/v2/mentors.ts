@@ -32,7 +32,7 @@ async function generateUniqueMentorUsername(
         ? base
         : `${base.slice(0, 18)}${crypto.randomInt(10, 9999)}`;
     const exists = await pool.query(
-      `SELECT 1 FROM public.users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1`,
+      `SELECT 1 FROM public.users WHERE LOWER(BTRIM(COALESCE(username, ''))) = $1 AND id <> $2 LIMIT 1`,
       [candidate.toLowerCase(), excludeUserId]
     );
     if (!exists.rows[0]) return candidate;
@@ -186,7 +186,7 @@ v2MentorsRouter.post(
     const safePhone = phone || `mnt_${crypto.randomBytes(4).toString("hex")}`;
 
     const existing = await pool.query(
-      `SELECT id FROM public.users WHERE phone = $1 OR ($2 <> '' AND LOWER(email) = $2) LIMIT 1`,
+      `SELECT id FROM public.users WHERE phone = $1 OR ($2 <> '' AND LOWER(BTRIM(COALESCE(email, ''))) = $2) LIMIT 1`,
       [safePhone, email]
     );
     if (existing.rows[0]) {
@@ -521,7 +521,7 @@ v2MentorsRouter.patch(
 
     if (nextEmail && nextEmail !== (existing.email || "").toLowerCase()) {
       const dupEmail = await pool.query(
-        `SELECT id FROM public.users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1`,
+        `SELECT id FROM public.users WHERE LOWER(BTRIM(COALESCE(email, ''))) = $1 AND id <> $2 LIMIT 1`,
         [nextEmail, mentorId]
       );
       if (dupEmail.rows[0]) {
