@@ -45,8 +45,24 @@ v2Router.get(
           (SELECT COUNT(*)::int FROM public.internship_batches WHERE status != 'ARCHIVED') AS "totalBatches",
           (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id WHERE ib.status != 'ARCHIVED') AS "totalStudents",
           (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id JOIN public.users u ON u.id = ibm.user_id WHERE ib.status != 'ARCHIVED' AND u.telegram_chat_id IS NOT NULL) AS "telegramVerified",
-          (SELECT COUNT(*)::int FROM public.internship_logbook_entries WHERE status = 'SUBMITTED') AS "pendingLogsCount",
-          (SELECT COUNT(*)::int FROM public.lesson_assignment_submissions WHERE review_status IN ('NOT_REVIEWED', 'PENDING')) AS "pendingSubsCount"
+          (SELECT COUNT(*)::int
+           FROM public.internship_logbook_entries e
+           JOIN public.internship_batches ib ON ib.id = e.batch_id
+           WHERE e.status = 'SUBMITTED' AND ib.status != 'ARCHIVED') AS "pendingLogsCount",
+          (SELECT COUNT(*)::int
+           FROM public.lesson_assignment_submissions s
+           WHERE s.review_status IN ('NOT_REVIEWED', 'PENDING')
+             AND EXISTS (
+               SELECT 1
+               FROM public.internship_batch_members ibm
+               JOIN public.internship_batches ib ON ib.id = ibm.batch_id
+               JOIN public.pathway_courses pc ON pc.pathway_id = ib.pathway_id
+               JOIN public.course_modules cm ON cm.course_id = pc.course_id
+               JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+               WHERE ibm.user_id = s.student_id
+                 AND ib.status != 'ARCHIVED'
+                 AND ml.lesson_id = s.assignment_id
+             )) AS "pendingSubsCount"
       `),
       pool.query(`
         SELECT
@@ -58,8 +74,9 @@ v2Router.get(
           e.hours_completed::float AS hours,
           e.entry_date::text AS date
         FROM public.internship_logbook_entries e
+        JOIN public.internship_batches ib ON ib.id = e.batch_id
         LEFT JOIN public.users u ON u.id = e.user_id
-        WHERE e.status = 'SUBMITTED'
+        WHERE e.status = 'SUBMITTED' AND ib.status != 'ARCHIVED'
         ORDER BY e.created_at DESC
         LIMIT 5
       `),
@@ -73,10 +90,16 @@ v2Router.get(
           s.created_at::text AS "submittedAt"
         FROM public.lesson_assignment_submissions s
         LEFT JOIN public.users u ON u.id = s.student_id
-        LEFT JOIN LATERAL (
-          SELECT ibm.batch_id AS id
+        JOIN LATERAL (
+          SELECT ib.id AS id
           FROM public.internship_batch_members ibm
+          JOIN public.internship_batches ib ON ib.id = ibm.batch_id
+          JOIN public.pathway_courses pc ON pc.pathway_id = ib.pathway_id
+          JOIN public.course_modules cm ON cm.course_id = pc.course_id
+          JOIN public.module_lessons ml ON ml.module_id = cm.module_id
           WHERE ibm.user_id = s.student_id
+            AND ib.status != 'ARCHIVED'
+            AND ml.lesson_id = s.assignment_id
           ORDER BY ibm.assigned_at DESC
           LIMIT 1
         ) ib ON true

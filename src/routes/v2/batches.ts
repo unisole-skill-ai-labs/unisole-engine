@@ -72,10 +72,21 @@ async function enrichBatchesWithStats<T extends { id: string; pathwayId: string 
       .catch(() => ({ rows: [] as Array<{ batch_id: string; cnt: number }> })),
     pool
       .query<{ batch_id: string; cnt: number }>(
-        `SELECT ibm.batch_id, COUNT(*)::int AS cnt
+        `SELECT ibm.batch_id, COUNT(DISTINCT las.id)::int AS cnt
          FROM public.lesson_assignment_submissions las
          JOIN public.internship_batch_members ibm ON ibm.user_id = las.student_id
-         WHERE ibm.batch_id = ANY($1::varchar[]) AND las.review_status = 'NOT_REVIEWED'
+         JOIN public.internship_batches ib ON ib.id = ibm.batch_id
+         WHERE ibm.batch_id = ANY($1::varchar[])
+           AND las.review_status IN ('NOT_REVIEWED', 'PENDING')
+           AND ib.pathway_id IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+             FROM public.pathway_courses pc
+             JOIN public.course_modules cm ON cm.course_id = pc.course_id
+             JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+             WHERE pc.pathway_id = ib.pathway_id
+               AND ml.lesson_id = las.assignment_id
+           )
          GROUP BY ibm.batch_id`,
         [batchIds]
       )
