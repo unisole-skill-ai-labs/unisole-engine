@@ -93,6 +93,7 @@ export const authService = {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(loginIdentifier);
     const whereConditions = [
       sql`LOWER(${users.username}) = ${cleanLower}`,
+      sql`LOWER(${users.email}) = ${cleanLower}`,
       eq(users.phone, loginIdentifier),
       eq(users.phone, `+91${loginIdentifier.slice(-10)}`),
     ];
@@ -161,7 +162,11 @@ export const authService = {
 
     const tokens = generateTokens(user);
     const { password: _p, ...safeUser } = user;
-    return { ...tokens, user: safeUser };
+    return {
+      ...tokens,
+      user: { ...safeUser, mustChangePassword: Boolean(user.mustChangePassword) },
+      mustChangePassword: Boolean(user.mustChangePassword),
+    };
   },
 
   async checkUser(body: { phone?: string }) {
