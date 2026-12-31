@@ -126,72 +126,65 @@ async function bootstrap() {
       console.log("[BOOTSTRAP] PostgreSQL Database connection established successfully.");
     }
 
-    const skipDbInit =
-      process.env.NODE_ENV !== "production" && process.env.SKIP_DB_INIT === "true";
+    // 1. Direct Idempotent DDL Execution (Guarantees all tables, sequences, enums, FKs, and columns exist)
+    await initializeDatabase();
+    startDeadlineNotificationScheduler();
 
-    if (skipDbInit) {
-      console.log("[BOOTSTRAP] SKIP_DB_INIT=true (non-production) — skipping DDL, migrations, seeds, and syncs for fast local boot.");
-    } else {
-      // 1. Direct Idempotent DDL Execution (Guarantees all tables, sequences, enums, FKs, and columns exist)
-      await initializeDatabase();
-      startDeadlineNotificationScheduler();
-
-      try {
-        const recovered = await markStaleProcessingGenerationsFailed();
-        if (recovered > 0) {
-          console.warn(`[BOOTSTRAP] Marked ${recovered} stale AI generation job(s) as FAILED.`);
-        }
-      } catch (aiBootErr: any) {
-        console.warn("[BOOTSTRAP] Warning recovering stale AI generations:", aiBootErr?.message || aiBootErr);
+    try {
+      const recovered = await markStaleProcessingGenerationsFailed();
+      if (recovered > 0) {
+        console.warn(`[BOOTSTRAP] Marked ${recovered} stale AI generation job(s) as FAILED.`);
       }
+    } catch (aiBootErr: any) {
+      console.warn("[BOOTSTRAP] Warning recovering stale AI generations:", aiBootErr?.message || aiBootErr);
+    }
 
-      // 2. Run Drizzle ORM official migrations if available
-      try {
-        const migrationsFolder = path.resolve(process.cwd(), "drizzle");
-        await migrate(db, { migrationsFolder });
-        console.log("[BOOTSTRAP] Drizzle migrations applied successfully.");
-      } catch (migErr: any) {
-        // Direct DDL in initializeDatabase ensures schema integrity
-      }
+    // 2. Run Drizzle ORM official migrations if available
+    try {
+      const migrationsFolder = path.resolve(process.cwd(), "drizzle");
+      await migrate(db, { migrationsFolder });
+      console.log("[BOOTSTRAP] Drizzle migrations applied successfully.");
+    } catch (migErr: any) {
+      // Direct DDL in initializeDatabase ensures schema integrity
+    }
 
-      // 3. Drizzle ORM: Sync Canonical Pathways and Pricing directly to PostgreSQL tables
+    // 3. Drizzle ORM: Sync Canonical Pathways and Pricing directly to PostgreSQL tables
+    try {
+      const pwyResult = await pathwaysService.syncCanonicalPathways();
+      console.log(`[BOOTSTRAP] Drizzle synced ${pwyResult.synced}/${pwyResult.total} canonical pathways to database.`);
+      const prcResult = await pricingService.syncCanonicalOfferings();
+      console.log(`[BOOTSTRAP] Drizzle synced ${prcResult.total} canonical offerings pricing to database.`);
+    } catch (syncErr: any) {
+      console.warn("[BOOTSTRAP] Warning during canonical pathways sync:", syncErr);
+    }
+
+    // 3b. Link shared Python Lectures module (mod_16) into BCA internship courses & clean up legacy wrapper
+    try {
+      const mpy = await ensureBcaPythonModuleSetup();
+      console.log(
+        `[BOOTSTRAP] Linked Python module (mod_16) into ${mpy.linkedCourses.length} BCA courses: ${mpy.linkedCourses.join(", ") || "none"} (legacyRemoved=${mpy.legacyRemoved}).`
+      );
+    } catch (mpyErr: any) {
+      console.warn("[BOOTSTRAP] Warning linking Python module into BCA courses:", mpyErr?.message || mpyErr);
+    }
+
+    // 4. Purge legacy dummy modules & lessons so users manually author their courses
+    try {
+      await db.delete(courseModules).where(sql`"module_id" LIKE 'mod_cs_%'`);
+      await db.delete(moduleLessons).where(sql`"module_id" LIKE 'mod_cs_%' OR "lesson_id" LIKE 'les_cs_%'`);
+      await db.delete(lessons).where(sql`"id" LIKE 'les_cs_%'`);
+      await db.delete(modules).where(sql`"id" LIKE 'mod_cs_%'`);
+      console.log("[BOOTSTRAP] Successfully purged legacy dummy curriculum modules & lessons.");
+    } catch (purgeErr: any) {
+      console.warn("[BOOTSTRAP] Note on dummy curriculum cleanup:", purgeErr?.message || purgeErr);
+    }
+
+    // 5. Auto-sync any orphaned PURCHASE enrollments in non-production environments
+    if (process.env.NODE_ENV !== "production") {
       try {
-        const pwyResult = await pathwaysService.syncCanonicalPathways();
-        console.log(`[BOOTSTRAP] Drizzle synced ${pwyResult.synced}/${pwyResult.total} canonical pathways to database.`);
-        const prcResult = await pricingService.syncCanonicalOfferings();
-        console.log(`[BOOTSTRAP] Drizzle synced ${prcResult.total} canonical offerings pricing to database.`);
+        await enrollmentsService.syncOrphanedEnrollments();
       } catch (syncErr: any) {
-        console.warn("[BOOTSTRAP] Warning during canonical pathways sync:", syncErr);
-      }
-
-      // 3b. Link shared Python Lectures module (mod_16) into BCA internship courses & clean up legacy wrapper
-      try {
-        const mpy = await ensureBcaPythonModuleSetup();
-        console.log(
-          `[BOOTSTRAP] Linked Python module (mod_16) into ${mpy.linkedCourses.length} BCA courses: ${mpy.linkedCourses.join(", ") || "none"} (legacyRemoved=${mpy.legacyRemoved}).`
-        );
-      } catch (mpyErr: any) {
-        console.warn("[BOOTSTRAP] Warning linking Python module into BCA courses:", mpyErr?.message || mpyErr);
-      }
-
-      // 4. Purge legacy dummy modules & lessons so users manually author their courses
-      try {
-        await db.delete(courseModules).where(sql`"module_id" LIKE 'mod_cs_%'`);
-        await db.delete(moduleLessons).where(sql`"module_id" LIKE 'mod_cs_%' OR "lesson_id" LIKE 'les_cs_%'`);
-        await db.delete(lessons).where(sql`"id" LIKE 'les_cs_%'`);
-        await db.delete(modules).where(sql`"id" LIKE 'mod_cs_%'`);
-        console.log("[BOOTSTRAP] Successfully purged legacy dummy curriculum modules & lessons.");
-      } catch (purgeErr: any) {
-        console.warn("[BOOTSTRAP] Note on dummy curriculum cleanup:", purgeErr?.message || purgeErr);
-      }
-
-      // 5. Auto-sync any orphaned PURCHASE enrollments in non-production environments
-      if (process.env.NODE_ENV !== "production") {
-        try {
-          await enrollmentsService.syncOrphanedEnrollments();
-        } catch (syncErr: any) {
-          console.warn("[BOOTSTRAP] Warning during enrollments order sync:", syncErr);
-        }
+        console.warn("[BOOTSTRAP] Warning during enrollments order sync:", syncErr);
       }
     }
   } catch (err) {
