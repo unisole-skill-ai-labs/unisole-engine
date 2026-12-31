@@ -74,7 +74,7 @@ setupPresentationSocket(io);
 // Plain-WebSocket hubs of modules take every upgrade that is not /socket.io.
 attachModulesRealtime(server);
 
-app.use(cors({ origin: corsOriginOption }));
+app.use(cors({ origin: corsOriginOption, maxAge: 86400 }));
 app.use(compression({ threshold: 1024 }));
 app.use(
   express.json({
