@@ -485,7 +485,9 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
       return;
     }
     const admin = isAdminRole(auth.roles);
-    const mentor = auth.roles.includes("MENTOR");
+    const mentor = auth.roles.some((r) =>
+      ["MENTOR", "SUPERVISOR", "FACULTY_SUPERVISOR", "COLLEGE_COORDINATOR"].includes(r)
+    );
     if (!admin && !mentor) {
       res.status(403).json({ error: "Forbidden" });
       return;
@@ -512,7 +514,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
             FROM public.internship_batch_members bm
             JOIN public.internship_batches b ON b.id = bm.batch_id
             JOIN public.users u ON u.id = bm.user_id
-            WHERE b.mentor_id = $1
+            WHERE b.mentor_id = $1 OR b.supervisor_id = $1
             GROUP BY bm.batch_id
           `,
             [auth.userId]
@@ -536,7 +538,9 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
       return;
     }
     const admin = isAdminRole(auth.roles);
-    const mentor = auth.roles.includes("MENTOR");
+    const mentor = auth.roles.some((r) =>
+      ["MENTOR", "SUPERVISOR", "FACULTY_SUPERVISOR", "COLLEGE_COORDINATOR"].includes(r)
+    );
     if (!admin && !mentor) {
       res.status(403).json({ error: "Forbidden" });
       return;
@@ -558,7 +562,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
 
     try {
       const bRes = await pool.query(
-        `SELECT id, name, mentor_id, meeting_link, class_time_ist
+        `SELECT id, name, mentor_id, supervisor_id, meeting_link, class_time_ist
          FROM public.internship_batches
          WHERE id = $1
          LIMIT 1`,
@@ -569,7 +573,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
         res.status(404).json({ error: "Batch not found." });
         return;
       }
-      if (!admin && batch.mentor_id !== auth.userId) {
+      if (!admin && batch.mentor_id !== auth.userId && batch.supervisor_id !== auth.userId) {
         res.status(403).json({ error: "You can only notify your own assigned batch(es)." });
         return;
       }

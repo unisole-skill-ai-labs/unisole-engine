@@ -1735,6 +1735,10 @@ export async function initializeDatabase() {
         );
         CREATE INDEX IF NOT EXISTS "idx_batch_messages_thread"
           ON "public"."batch_messages" ("batch_id", "student_id", "created_at");
+        ALTER TABLE "public"."batch_messages"
+          ADD COLUMN IF NOT EXISTS "channel" varchar(20) NOT NULL DEFAULT 'MENTOR';
+        CREATE INDEX IF NOT EXISTS "idx_batch_messages_channel"
+          ON "public"."batch_messages" ("batch_id", "channel", "student_id", "created_at");
 
         CREATE TABLE IF NOT EXISTS "public"."mentor_ratings" (
           "id" varchar(50) PRIMARY KEY NOT NULL,
@@ -1748,8 +1752,13 @@ export async function initializeDatabase() {
         );
         CREATE INDEX IF NOT EXISTS "idx_mentor_ratings_mentor"
           ON "public"."mentor_ratings" ("mentor_user_id", "created_at");
+
+        ALTER TABLE "public"."notices"
+          ADD COLUMN IF NOT EXISTS "batch_id" varchar(50) REFERENCES "public"."internship_batches"("id") ON DELETE CASCADE;
+        CREATE INDEX IF NOT EXISTS "idx_notices_batch_created"
+          ON "public"."notices" ("batch_id", "created_at");
       `);
-      console.log("[DB-INIT] ✅ Verified v2 batch_messages & mentor_ratings tables.");
+      console.log("[DB-INIT] ✅ Verified v2 batch_messages, mentor_ratings & notices.batch_id.");
     } catch (v2Err) {
       console.warn("[DB-INIT] Warning creating v2 tables:", v2Err);
     }

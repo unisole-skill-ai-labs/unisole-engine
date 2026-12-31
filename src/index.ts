@@ -57,10 +57,16 @@ app.set("trust proxy", process.env.TRUSTED_PROXY || ["loopback", "linklocal", "u
 mountModules(app);
 const server = http.createServer(app);
 
+const corsOriginsEnv = (process.env.CORS_ALLOWED_ORIGINS || "").trim();
+const allowedOrigins = corsOriginsEnv
+  ? corsOriginsEnv.split(",").map((s) => s.trim()).filter(Boolean)
+  : null;
+const corsOriginOption = allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : "*";
+
 // Initialize Real-time Socket.io Engine
 const io = new SocketIOServer(server, {
   cors: {
-    origin: "*",
+    origin: corsOriginOption,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
   },
 });
@@ -68,7 +74,7 @@ setupPresentationSocket(io);
 // Plain-WebSocket hubs of modules take every upgrade that is not /socket.io.
 attachModulesRealtime(server);
 
-app.use(cors());
+app.use(cors({ origin: corsOriginOption }));
 app.use(compression({ threshold: 1024 }));
 app.use(
   express.json({
