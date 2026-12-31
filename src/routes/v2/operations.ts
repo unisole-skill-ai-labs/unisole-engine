@@ -948,11 +948,14 @@ v2OperationsRouter.post(
   })
 );
 
-// GET /api/v2/batches/:batchId/submissions — All submissions for students in batch
+// GET /api/v2/batches/:batchId/submissions — All submissions for students in batch (scoped to batch pathway)
 v2OperationsRouter.get(
   "/submissions",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    await assertBatchAccess(req.user, req.params.batchId);
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      return res.json({ submissions: [] });
+    }
     const result = await pool.query(
       `SELECT
          las.id,
@@ -971,8 +974,16 @@ v2OperationsRouter.get(
        JOIN public.internship_batch_members ibm
          ON ibm.user_id = las.student_id AND ibm.batch_id = $1
        JOIN public.users u ON u.id = las.student_id
+       WHERE EXISTS (
+         SELECT 1
+         FROM public.pathway_courses pc
+         JOIN public.course_modules cm ON cm.course_id = pc.course_id
+         JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+         WHERE pc.pathway_id = $2
+           AND ml.lesson_id = las.assignment_id
+       )
        ORDER BY las.updated_at DESC`,
-      [req.params.batchId]
+      [req.params.batchId, batch.pathwayId]
     );
     res.json({ submissions: result.rows });
   })
