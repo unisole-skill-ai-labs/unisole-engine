@@ -1,38 +1,62 @@
 import crypto from "crypto";
 import { Router, Response } from "express";
 import { pool } from "../../db";
-import { ConflictError, NotFoundError, ValidationError } from "../../errors";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
-import { CustomRequest, requireRole } from "../../middleware/auth";
+import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
+import { ADMIN_ROLES, STAFF_ROLES, isAdminUser } from "./authz";
 
 export const v2MentorsRouter: Router = Router();
 
 // All mentor management routes require staff/admin privileges
-v2MentorsRouter.use(requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER", "MENTOR"]));
+v2MentorsRouter.use(requireRole([...STAFF_ROLES]));
 
-// GET /api/v2/mentors — List-first mentor list with batch counts
+// GET /api/v2/mentors — Admin only deduplicated mentor directory with real ratings & batch counts
 v2MentorsRouter.get(
   "/",
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (_req: CustomRequest, res: Response) => {
     const result = await pool.query(`
+      WITH dedup_mentors AS (
+        SELECT DISTINCT ON (m.user_id)
+          m.user_id,
+          m.specialization,
+          m.is_active
+        FROM public.mentors m
+        ORDER BY m.user_id, m.is_active DESC, m.updated_at DESC NULLS LAST, m.created_at DESC NULLS LAST
+      ),
+      batch_counts AS (
+        SELECT mentor_id, COUNT(DISTINCT id)::int AS batch_count
+        FROM public.internship_batches
+        WHERE status != 'ARCHIVED' AND mentor_id IS NOT NULL
+        GROUP BY mentor_id
+      ),
+      rating_stats AS (
+        SELECT
+          mentor_user_id,
+          ROUND(AVG(rating)::numeric, 1)::float AS student_rating,
+          COUNT(*)::int AS rating_count
+        FROM public.mentor_ratings
+        GROUP BY mentor_user_id
+      )
       SELECT
         u.id,
         COALESCE(u.name, 'Mentor') AS name,
         u.email,
         u.phone,
-        COALESCE(m.specialization, 'General Mentorship') AS specialization,
-        CASE WHEN COALESCE(m.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
-        COALESCE(ROUND(AVG(mr.rating)::numeric, 1), 4.8)::float AS "studentRating",
-        4.7::float AS "aiRating",
-        96 AS "attendanceRate",
+        COALESCE(dm.specialization, 'General Mentorship') AS specialization,
+        CASE WHEN COALESCE(dm.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
+        rs.student_rating AS "studentRating",
+        COALESCE(rs.rating_count, 0)::int AS "ratingCount",
+        NULL::float AS "aiRating",
+        NULL::int AS "attendanceRate",
         u.created_at AS "joinedAt",
-        COUNT(DISTINCT ib.id)::int AS "batchCount"
+        COALESCE(bc.batch_count, 0)::int AS "batchCount"
       FROM public.users u
-      LEFT JOIN public.mentors m ON m.user_id = u.id
-      LEFT JOIN public.internship_batches ib ON ib.mentor_id = u.id AND ib.status != 'ARCHIVED'
-      LEFT JOIN public.mentor_ratings mr ON mr.mentor_user_id = u.id
-      WHERE u.role = 'MENTOR' OR m.id IS NOT NULL
-      GROUP BY u.id, m.id
+      LEFT JOIN dedup_mentors dm ON dm.user_id = u.id
+      LEFT JOIN batch_counts bc ON bc.mentor_id = u.id
+      LEFT JOIN rating_stats rs ON rs.mentor_user_id = u.id
+      WHERE u.role = 'MENTOR' OR dm.user_id IS NOT NULL
       ORDER BY u.created_at DESC
     `);
     res.json({ mentors: result.rows });
@@ -42,15 +66,19 @@ v2MentorsRouter.get(
 // POST /api/v2/mentors — Onboard a new mentor (creates user with MENTOR role + mentors row)
 v2MentorsRouter.post(
   "/",
-  requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
+  blockDuringImpersonation("Create mentor"),
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const name = String(req.body?.name || "").trim();
     const email = String(req.body?.email || "").trim().toLowerCase();
-    const phone = String(req.body?.phone || "").trim();
+    const phone = String(req.body?.phone || "").trim().replace(/[^\d+]/g, "");
     const specialization = String(req.body?.specialization || "General Mentorship").trim();
 
     if (!name || (!email && !phone)) {
       throw new ValidationError("Mentor name and either email or phone are required.");
+    }
+    if (phone && !/^\+[1-9]\d{6,14}$/.test(phone)) {
+      throw new ValidationError("Phone must include country code (e.g. +919876543210).");
     }
 
     const userId = `usr_${crypto.randomBytes(8).toString("hex")}`;
@@ -91,32 +119,43 @@ v2MentorsRouter.post(
         phone: safePhone,
         specialization,
         status: "active",
-        studentRating: 5.0,
-        aiRating: 4.8,
-        attendanceRate: 100,
+        studentRating: null,
+        ratingCount: 0,
+        aiRating: null,
+        attendanceRate: null,
         joinedAt: new Date().toISOString(),
+        batchCount: 0,
       },
     });
   })
 );
 
-// GET /api/v2/mentors/:mentorId — Mentor details + assigned batches + ratings
+// GET /api/v2/mentors/:mentorId — Admin or self mentor details + assigned batches + ratings
 v2MentorsRouter.get(
   "/:mentorId",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
+    if (!isAdminUser(req.user) && req.user?.id !== mentorId) {
+      throw new ForbiddenError("You can only view your own mentor profile.");
+    }
     const mentorRes = await pool.query(
       `SELECT
          u.id,
          COALESCE(u.name, 'Mentor') AS name,
          u.email,
          u.phone,
-         COALESCE(m.specialization, 'General Mentorship') AS specialization,
-         CASE WHEN COALESCE(m.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
+         COALESCE(dm.specialization, 'General Mentorship') AS specialization,
+         CASE WHEN COALESCE(dm.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
          u.created_at AS "joinedAt"
        FROM public.users u
-       LEFT JOIN public.mentors m ON m.user_id = u.id
-       WHERE u.id = $1 AND (u.role = 'MENTOR' OR m.id IS NOT NULL)
+       LEFT JOIN LATERAL (
+         SELECT m.specialization, m.is_active
+         FROM public.mentors m
+         WHERE m.user_id = u.id
+         ORDER BY m.is_active DESC, m.updated_at DESC NULLS LAST, m.created_at DESC NULLS LAST
+         LIMIT 1
+       ) dm ON true
+       WHERE u.id = $1 AND (u.role = 'MENTOR' OR dm.is_active IS NOT NULL)
        LIMIT 1`,
       [mentorId]
     );
@@ -134,17 +173,32 @@ v2MentorsRouter.get(
 
     const ratingsRes = await pool.query(
       `SELECT mr.id, mr.rating, mr.feedback, mr.created_at AS "createdAt",
+              mr.lecture_id AS "lectureId",
+              COALESCE(l.title, 'Session Feedback') AS "lectureTitle",
               COALESCE(u.name, 'Student') AS "studentName"
        FROM public.mentor_ratings mr
        LEFT JOIN public.users u ON u.id = mr.student_id
+       LEFT JOIN public.lessons l ON l.id = mr.lecture_id
        WHERE mr.mentor_user_id = $1
        ORDER BY mr.created_at DESC
        LIMIT 30`,
       [mentorId]
     );
 
+    const ratingVals = ratingsRes.rows.map((r: any) => Number(r.rating)).filter((n: number) => Number.isFinite(n));
+    const avgRating =
+      ratingVals.length > 0
+        ? Math.round((ratingVals.reduce((a: number, b: number) => a + b, 0) / ratingVals.length) * 10) / 10
+        : null;
+
     res.json({
-      mentor: mentorRes.rows[0],
+      mentor: {
+        ...mentorRes.rows[0],
+        studentRating: avgRating,
+        ratingCount: ratingVals.length,
+        aiRating: null,
+        attendanceRate: null,
+      },
       batches: batchesRes.rows,
       ratings: ratingsRes.rows,
     });
@@ -154,11 +208,21 @@ v2MentorsRouter.get(
 // POST /api/v2/mentors/:mentorId/assign-batch — Single source of truth for mentor↔batch assignment
 v2MentorsRouter.post(
   "/:mentorId/assign-batch",
-  requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
+  blockDuringImpersonation("Assign batch to mentor"),
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
     const batchId = String(req.body?.batchId || "").trim();
     if (!batchId) throw new ValidationError("batchId is required.");
+
+    const mentorCheck = await pool.query(
+      `SELECT u.id FROM public.users u
+       LEFT JOIN public.mentors m ON m.user_id = u.id
+       WHERE u.id = $1 AND u.is_active = true AND (u.role IN ('MENTOR', 'ADMIN', 'SUPER_ADMIN') OR m.id IS NOT NULL)
+       LIMIT 1`,
+      [mentorId]
+    );
+    if (!mentorCheck.rows[0]) throw new NotFoundError("Active mentor not found.");
 
     const upd = await pool.query(
       `UPDATE public.internship_batches
@@ -175,7 +239,8 @@ v2MentorsRouter.post(
 // POST /api/v2/mentors/:mentorId/unassign-batch
 v2MentorsRouter.post(
   "/:mentorId/unassign-batch",
-  requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
+  blockDuringImpersonation("Unassign batch from mentor"),
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
     const batchId = String(req.body?.batchId || "").trim();
@@ -196,7 +261,8 @@ v2MentorsRouter.post(
 // POST /api/v2/mentors/:mentorId/transfer-batch
 v2MentorsRouter.post(
   "/:mentorId/transfer-batch",
-  requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER"]),
+  blockDuringImpersonation("Transfer batch between mentors"),
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
     const batchId = String(req.body?.batchId || "").trim();
@@ -204,6 +270,15 @@ v2MentorsRouter.post(
     if (!batchId || !targetMentorId) {
       throw new ValidationError("batchId and targetMentorId are required.");
     }
+
+    const targetCheck = await pool.query(
+      `SELECT u.id FROM public.users u
+       LEFT JOIN public.mentors m ON m.user_id = u.id
+       WHERE u.id = $1 AND u.is_active = true AND (u.role IN ('MENTOR', 'ADMIN', 'SUPER_ADMIN') OR m.id IS NOT NULL)
+       LIMIT 1`,
+      [targetMentorId]
+    );
+    if (!targetCheck.rows[0]) throw new NotFoundError("Target active mentor not found.");
 
     const upd = await pool.query(
       `UPDATE public.internship_batches
@@ -220,9 +295,20 @@ v2MentorsRouter.post(
 // DELETE /api/v2/mentors/:mentorId — Soft-deactivate mentor & unassign batches
 v2MentorsRouter.delete(
   "/:mentorId",
+  blockDuringImpersonation("Delete mentor"),
   requireRole(["SUPER_ADMIN", "ADMIN"]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
+    const existsRes = await pool.query(
+      `SELECT u.id FROM public.users u
+       LEFT JOIN public.mentors m ON m.user_id = u.id
+       WHERE u.id = $1 AND (u.role = 'MENTOR' OR m.id IS NOT NULL)
+       LIMIT 1`,
+      [mentorId]
+    );
+    if (!existsRes.rows[0]) {
+      throw new NotFoundError("Mentor not found.");
+    }
     await pool.query("BEGIN");
     try {
       await pool.query(
