@@ -21,6 +21,7 @@ import { formsPublicRouter } from "./routes/forms";
 import { ordersRouter } from "./routes/orders";
 import { paymentsRouter } from "./routes/payments";
 import { smartboardRouter } from "./routes/smartboard";
+import { v2Router } from "./routes/v2";
 import { notFound } from "./middleware/not-found";
 import { errorHandler } from "./middleware/error-handler";
 import { setupPresentationSocket } from "./socket/presentation.socket";
@@ -109,6 +110,7 @@ app.use("/api/forms", formsPublicRouter);
 app.use("/api/public/forms", formsPublicRouter);
 app.use("/api/surveys", formsPublicRouter);
 app.use("/api/public/surveys", formsPublicRouter);
+app.use("/api/v2", v2Router);
 
 
 app.use(notFound);

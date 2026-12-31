@@ -3173,4 +3173,77 @@ export const noticeReads = pgTable(
   ]
 );
 
+// ============================================================
+// LMS V2 ADDITIVE TABLES (BATCH INBOX & MENTOR RATINGS)
+// ============================================================
+
+export const batchMessages = pgTable(
+  "batch_messages",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    batchId: varchar("batch_id", { length: 50 }).notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    senderUserId: varchar("sender_user_id", { length: 50 }).notNull(),
+    senderRole: varchar("sender_role", { length: 20 }).notNull(),
+    text: text().notNull(),
+    attachmentLabel: varchar("attachment_label", { length: 500 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_batch_messages_thread").on(table.batchId, table.studentId, table.createdAt),
+    foreignKey({
+      columns: [table.batchId],
+      foreignColumns: [internshipBatches.id],
+      name: "fk_batch_messages_batch",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_batch_messages_student",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.senderUserId],
+      foreignColumns: [users.id],
+      name: "fk_batch_messages_sender",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const mentorRatings = pgTable(
+  "mentor_ratings",
+  {
+    id: varchar({ length: 50 }).primaryKey().notNull(),
+    mentorUserId: varchar("mentor_user_id", { length: 50 }).notNull(),
+    studentId: varchar("student_id", { length: 50 }).notNull(),
+    batchId: varchar("batch_id", { length: 50 }),
+    lectureId: varchar("lecture_id", { length: 50 }),
+    rating: smallint().notNull(),
+    feedback: text(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_mentor_ratings_mentor").on(table.mentorUserId, table.createdAt),
+    foreignKey({
+      columns: [table.mentorUserId],
+      foreignColumns: [users.id],
+      name: "fk_mentor_ratings_mentor",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.studentId],
+      foreignColumns: [users.id],
+      name: "fk_mentor_ratings_student",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.batchId],
+      foreignColumns: [internshipBatches.id],
+      name: "fk_mentor_ratings_batch",
+    }).onDelete("set null"),
+  ]
+);
+
+
 
