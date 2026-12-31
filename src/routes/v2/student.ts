@@ -157,7 +157,10 @@ v2StudentRouter.get(
          l.description,
          COALESCE(l.duration_minutes, 0) * 60 AS "durationSeconds",
          l.duration_minutes AS "durationMinutes",
+         l.meeting_link AS "classLink",
          l.video_url AS "videoUrl",
+         l.video_status AS "videoStatus",
+         l.scheduled_at AS "scheduledAt",
          l.status,
          l.created_at AS "createdAt",
          (lt.id IS NOT NULL) AS "hasTranscript",
@@ -175,8 +178,13 @@ v2StudentRouter.get(
        ) lt ON true
        WHERE pc.pathway_id = $1
          AND l.is_active = true
-         AND l.video_url IS NOT NULL
-         AND BTRIM(l.video_url) <> ''
+         AND l.assignment_attachment IS NULL
+         AND (
+           (l.video_url IS NOT NULL AND BTRIM(l.video_url) <> '')
+           OR (l.meeting_link IS NOT NULL AND BTRIM(l.meeting_link) <> '')
+           OR l.video_status = 'PENDING'
+           OR l.video_provider = 'PENDING'
+         )
        ORDER BY cm.position ASC, ml.position ASC
        LIMIT 100`,
       [batch.pathwayId]
@@ -263,6 +271,8 @@ v2StudentRouter.get(
          'ASSIGNMENT' AS type,
          l.description,
          l.deadline_at AS "deadlineAt",
+         COALESCE(NULLIF(l.assignment_attachment->>'maxMarks', '')::int, 100) AS "maxMarks",
+         l.assignment_attachment->>'url' AS "attachmentUrl",
          l.created_at AS "createdAt"
        FROM public.pathway_courses pc
        JOIN public.course_modules cm ON cm.course_id = pc.course_id
@@ -291,6 +301,7 @@ v2StudentRouter.get(
          las.text,
          las.links,
          las.files,
+         las.marks::float AS marks,
          las.review_status AS "reviewStatus",
          las.admin_comment AS "adminComment",
          las.created_at AS "submittedAt"
@@ -319,8 +330,8 @@ v2StudentRouter.post(
   "/logbook",
   blockDuringImpersonation("Logbook entry creation"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const created = await logbookService.createEntry(req.user!.id, req.body);
-    res.status(201).json({ entry: created });
+    const result = await logbookService.createEntry(req.user!.id, req.body);
+    res.status(201).json(result);
   })
 );
 
@@ -365,7 +376,13 @@ v2StudentRouter.get(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.sender_role AS "senderRole",
               bm.channel,
               COALESCE(u.name, 'User') AS "senderName", bm.text,
-              bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
+              bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt",
+              bm.delivered_at AS "deliveredAt", bm.read_at AS "readAt",
+              CASE
+                WHEN bm.read_at IS NOT NULL THEN 'read'
+                WHEN bm.delivered_at IS NOT NULL THEN 'delivered'
+                ELSE 'sent'
+              END AS status
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
        WHERE bm.student_id = $1 ${chClause}
@@ -400,13 +417,36 @@ v2StudentRouter.post(
     const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
-         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label)
-       VALUES ($1, $2, $3, $3, 'STUDENT', $4, $5, $6)
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label, delivered_at)
+       VALUES ($1, $2, $3, $3, 'STUDENT', $4, $5, $6, NOW())
        RETURNING id, batch_id AS "batchId", sender_role AS "senderRole", channel, text,
-                 attachment_label AS "attachmentLabel", created_at AS "sentAt"`,
+                 attachment_label AS "attachmentLabel", created_at AS "sentAt",
+                 delivered_at AS "deliveredAt", read_at AS "readAt", 'delivered' AS status`,
       [id, batchId, req.user!.id, rawCh, text, attachmentLabel]
     );
     res.status(201).json({ message: ins.rows[0] });
+  })
+);
+
+// POST /api/v2/student/chat/read — Mark incoming staff messages read for student
+v2StudentRouter.post(
+  "/chat/read",
+  blockDuringImpersonation("Mark chat read"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batchId = req.body?.batchId ? String(req.body.batchId).trim() : null;
+    const params: any[] = [req.user!.id];
+    const batchClause = batchId ? `AND batch_id = $${params.push(batchId)}` : "";
+    const upd = await pool.query(
+      `UPDATE public.batch_messages
+       SET read_at = NOW(),
+           delivered_at = COALESCE(delivered_at, NOW())
+       WHERE student_id = $1
+         AND sender_role <> 'STUDENT'
+         AND read_at IS NULL
+         ${batchClause}`,
+      params
+    );
+    res.json({ success: true, updatedCount: upd.rowCount || 0 });
   })
 );
 
@@ -419,21 +459,26 @@ v2StudentRouter.get(
     try {
       const result = await pool.query(
         `SELECT n.id, n.batch_id AS "batchId", n.title, n.body AS message, n.priority,
-                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+                COALESCE(n.channel, 'In-App Only') AS channel,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy",
+                nr.read_at AS "readAt"
          FROM public.notices n
          LEFT JOIN public.users u ON u.id = n.sender_id
+         LEFT JOIN public.notice_reads nr ON nr.notice_id = n.id AND nr.user_id = $2
          WHERE n.is_active = true
            AND ('STUDENT' = ANY(n.target_roles) OR 'ALL' = ANY(n.target_roles))
            AND (n.batch_id IS NULL OR ($1::varchar IS NOT NULL AND n.batch_id = $1::varchar))
          ORDER BY n.created_at DESC
          LIMIT 30`,
-        [batch?.id || null]
+        [batch?.id || null, req.user!.id]
       );
       rows = result.rows;
     } catch {
       const result = await pool.query(
         `SELECT n.id, NULL::varchar AS "batchId", n.title, n.body AS message, n.priority,
-                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+                'In-App Only'::varchar AS channel,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy",
+                NULL::timestamptz AS "readAt"
          FROM public.notices n
          LEFT JOIN public.users u ON u.id = n.sender_id
          WHERE n.is_active = true
@@ -447,8 +492,24 @@ v2StudentRouter.get(
       announcements: rows.map((r) => ({
         ...r,
         isGlobal: r.batchId === null,
+        readReceipts: r.readAt ? [{ studentId: req.user!.id, readAt: r.readAt }] : [],
       })),
     });
+  })
+);
+
+// POST /api/v2/student/announcements/:noticeId/read — Mark announcement read for student
+v2StudentRouter.post(
+  "/announcements/:noticeId/read",
+  blockDuringImpersonation("Mark announcement read"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await pool.query(
+      `INSERT INTO public.notice_reads (notice_id, user_id, read_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (notice_id, user_id) DO NOTHING`,
+      [req.params.noticeId, req.user!.id]
+    );
+    res.json({ success: true });
   })
 );
 
