@@ -50,23 +50,70 @@ v2StudentRouter.get(
       `SELECT u.id, u.name, u.email, u.phone,
               COALESCE(ir.university_roll_number, u.university_roll_number) AS "rollNumber",
               COALESCE(ir.college_name, c.name, u.college_name) AS "collegeName",
+              ir.selected_pathway_id AS "selectedPathwayId",
+              COALESCE(ir.selected_pathway_title, ip.title) AS "selectedPathwayTitle",
               (u.telegram_chat_id IS NOT NULL) AS "telegramVerified",
               CASE WHEN u.telegram_username IS NOT NULL AND u.telegram_username <> ''
                    THEN '@' || LTRIM(u.telegram_username, '@') ELSE NULL END AS "telegramHandle"
        FROM public.users u
        LEFT JOIN LATERAL (
-         SELECT college_name, college_id, university_roll_number
+         SELECT college_name, college_id, university_roll_number,
+                selected_pathway_id, selected_pathway_title
          FROM public.internship_registrations
          WHERE user_id = u.id
          ORDER BY created_at DESC
          LIMIT 1
        ) ir ON true
+       LEFT JOIN public.pathways ip ON ip.id = ir.selected_pathway_id
        LEFT JOIN public.colleges c ON c.id = COALESCE(ir.college_id, u.college_id)
        WHERE u.id = $1
        LIMIT 1`,
       [studentId]
     );
     const batch = await getStudentActiveBatch(studentId);
+
+    // Fetch active enrolled courses/pathways directly from public.enrollments (even if unbatched)
+    const enrRes = await pool.query<{
+      id: string;
+      title: string | null;
+      source: string;
+    }>(
+      `SELECT
+         COALESCE(e.pathway_id, e.item_id, e.id) AS id,
+         COALESCE(p.title, cr.title, e.metadata->>'title', e.metadata->>'pathwayTitle') AS title,
+         e.source::text AS source
+       FROM public.enrollments e
+       LEFT JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
+       LEFT JOIN public.courses cr ON cr.id = e.item_id
+       WHERE e.user_id = $1 AND e.status = 'ACTIVE'
+       ORDER BY COALESCE(e.enrolled_at, e.created_at) DESC`,
+      [studentId]
+    );
+
+    const enrolledMap = new Map<string, { id: string; title: string; source: string }>();
+    for (const row of enrRes.rows) {
+      if (!row.title) continue;
+      if (!enrolledMap.has(row.id)) {
+        enrolledMap.set(row.id, { id: row.id, title: row.title, source: row.source });
+      }
+    }
+
+    const stuRow = userRes.rows[0] || { id: studentId };
+    if (enrolledMap.size === 0 && stuRow.selectedPathwayTitle) {
+      enrolledMap.set(stuRow.selectedPathwayId || "internship_reg", {
+        id: stuRow.selectedPathwayId || "internship_reg",
+        title: stuRow.selectedPathwayTitle,
+        source: "REGISTRATION",
+      });
+    }
+    if (enrolledMap.size === 0 && batch?.pathwayTitle) {
+      enrolledMap.set(batch.pathwayId || "batch_pathway", {
+        id: batch.pathwayId || "batch_pathway",
+        title: batch.pathwayTitle,
+        source: "BATCH",
+      });
+    }
+    const enrolledCourses = Array.from(enrolledMap.values());
 
     const logRes = await pool.query(
       `SELECT COALESCE(SUM(hours_completed), 0)::float AS "logbookHours",
@@ -76,12 +123,13 @@ v2StudentRouter.get(
       [studentId]
     );
 
-    const stuRow = userRes.rows[0] || { id: studentId };
     res.json({
       student: {
         ...stuRow,
         collegeName: stuRow.collegeName || batch?.collegeName || null,
+        enrolledCourseTitle: enrolledCourses[0]?.title || null,
       },
+      enrolledCourses,
       batch,
       telegramVerified: Boolean(stuRow.telegramVerified),
       stats: {
