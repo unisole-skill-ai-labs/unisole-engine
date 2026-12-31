@@ -538,12 +538,32 @@ export const batchesService = {
         .split(/[\s,&/+.-]+/)
         .map((t) => t.trim().toLowerCase())
         .filter(Boolean);
-      const fieldTextExpr = `LOWER(COALESCE(ir.selected_pathway_id, ep.pathway_id, '') || ' ' || COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title, '') || ' ' || COALESCE(irp.slug, ''))`;
+      const fieldTextExpr = `LOWER(COALESCE(ir.selected_pathway_id, ep.pathway_id, '') || ' ' || COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title, '') || ' ' || COALESCE(irp.slug, ep.pathway_slug, ''))`;
       const fClauses: string[] = [];
       for (const tok of fTokens) {
-        queryParams.push(`%${tok}%`);
-        const pIdx = queryParams.length;
-        fClauses.push(`${fieldTextExpr} LIKE $${pIdx}::text`);
+        if (tok === "genai") {
+          fClauses.push(
+            `((${fieldTextExpr} LIKE '%generative%' AND ${fieldTextExpr} LIKE '%ai%') OR ${fieldTextExpr} LIKE '%genai%')`
+          );
+        } else if (tok === "ml") {
+          fClauses.push(
+            `((${fieldTextExpr} LIKE '%machine%' AND ${fieldTextExpr} LIKE '%learning%') OR ${fieldTextExpr} LIKE '%ml%')`
+          );
+        } else if (tok === "cv") {
+          fClauses.push(
+            `((${fieldTextExpr} LIKE '%computer%' AND ${fieldTextExpr} LIKE '%vision%') OR ${fieldTextExpr} LIKE '%cv%')`
+          );
+        } else if (tok === "dataeng") {
+          fClauses.push(
+            `(${fieldTextExpr} LIKE '%data%' AND ${fieldTextExpr} LIKE '%engineering%')`
+          );
+        } else if (tok === "pinns" || tok === "pinn") {
+          fClauses.push(`${fieldTextExpr} LIKE '%pinn%'`);
+        } else {
+          queryParams.push(`%${tok}%`);
+          const pIdx = queryParams.length;
+          fClauses.push(`${fieldTextExpr} LIKE $${pIdx}::text`);
+        }
       }
       if (fClauses.length > 0) {
         fieldClause = `AND (${fClauses.join(" AND ")})`;
@@ -552,22 +572,48 @@ export const batchesService = {
 
     let programClause = "";
     if (program) {
-      const normProg = program.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (normProg) {
-        queryParams.push(`%${normProg}%`);
-        const pIdx = queryParams.length;
-        programClause = `AND REGEXP_REPLACE(LOWER(COALESCE(ir.program_name, 'NEP Internship')), '[^a-z0-9]', '', 'g') LIKE $${pIdx}::text`;
+      const pTokens = program
+        .replace(/['’]/g, "")
+        .split(/[\s,./()-]+/)
+        .map((t) => t.trim().toLowerCase().replace(/[^a-z0-9]/g, ""))
+        .filter(Boolean);
+      const progNormExpr = `REGEXP_REPLACE(LOWER(COALESCE(ir.program_name, 'NEP Internship')), '[^a-z0-9]', '', 'g')`;
+      const slugNormExpr = `REGEXP_REPLACE(LOWER(COALESCE(irp.slug, ep.pathway_slug, '') || ' ' || COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title, '')), '[^a-z0-9]', '', 'g')`;
+      const pClauses: string[] = [];
+
+      // If the user typed a single combined token like "bcom", "bsc", "bca", "ba", match normalized program or stream
+      for (const tok of pTokens) {
+        if (tok === "maths" || tok === "math" || tok === "mathematics") {
+          pClauses.push(`(${progNormExpr} LIKE '%math%' OR ${slugNormExpr} LIKE '%math%')`);
+        } else if (tok === "chem" || tok === "chemistry") {
+          pClauses.push(`(${progNormExpr} LIKE '%chem%' OR ${slugNormExpr} LIKE '%chem%')`);
+        } else if (tok === "phy" || tok === "physics") {
+          pClauses.push(`(${progNormExpr} LIKE '%phy%' OR ${slugNormExpr} LIKE '%phy%')`);
+        } else if (tok === "med" || tok === "medical") {
+          pClauses.push(`(${progNormExpr} LIKE '%med%' OR ${slugNormExpr} LIKE '%med%')`);
+        } else if (tok === "bio" || tok === "biotech" || tok === "biotechnology") {
+          pClauses.push(`(${progNormExpr} LIKE '%bio%' OR ${slugNormExpr} LIKE '%bio%')`);
+        } else {
+          queryParams.push(`%${tok}%`);
+          const pIdx = queryParams.length;
+          pClauses.push(`(${progNormExpr} LIKE $${pIdx}::text OR ${slugNormExpr} LIKE $${pIdx}::text)`);
+        }
+      }
+      if (pClauses.length > 0) {
+        programClause = `AND (${pClauses.join(" AND ")})`;
       }
     }
 
     let collegeClause = "";
     if (college) {
       const tokens = college
-        .split(/[\s,.-]+/)
+        .replace(/['’]/g, "")
+        .split(/[\s,."()-]+/)
         .map((t) => t.trim().toLowerCase())
         .filter(Boolean);
       const tokenClauses: string[] = [];
       const collegeTextExpr = `COALESCE(ir.college_name, c.name, '') || ' ' || COALESCE(c.short_name, '')`;
+      const collegeNormExpr = `REGEXP_REPLACE(LOWER(${collegeTextExpr}), '[^a-z0-9]', '', 'g')`;
 
       for (const tok of tokens) {
         if (tok === "gdc" || tok === "gpgc") {
@@ -583,16 +629,30 @@ export const batchesService = {
             `(${collegeTextExpr} ILIKE '%govt%' OR ${collegeTextExpr} ILIKE '%government%')`
           );
         } else {
+          const cleanTok = tok.replace(/[^a-z0-9]/g, "");
           queryParams.push(`%${tok}%`);
           const pIdx = queryParams.length;
-          tokenClauses.push(`${collegeTextExpr} ILIKE $${pIdx}::text`);
+          if (cleanTok) {
+            queryParams.push(`%${cleanTok}%`);
+            const nIdx = queryParams.length;
+            tokenClauses.push(`(${collegeTextExpr} ILIKE $${pIdx}::text OR ${collegeNormExpr} LIKE $${nIdx}::text)`);
+          } else {
+            tokenClauses.push(`${collegeTextExpr} ILIKE $${pIdx}::text`);
+          }
         }
       }
 
+      const wholeNorm = college.toLowerCase().replace(/[^a-z0-9]/g, "");
       queryParams.push(college);
       const exactIdx = queryParams.length;
       const tokenCombined = tokenClauses.length > 0 ? tokenClauses.join(" AND ") : "true";
-      collegeClause = `AND (COALESCE(ir.college_id, u.college_id) = $${exactIdx}::varchar OR (${tokenCombined}))`;
+      if (wholeNorm) {
+        queryParams.push(`%${wholeNorm}%`);
+        const wholeNormIdx = queryParams.length;
+        collegeClause = `AND (COALESCE(ir.college_id, u.college_id) = $${exactIdx}::varchar OR ${collegeNormExpr} LIKE $${wholeNormIdx}::text OR (${tokenCombined}))`;
+      } else {
+        collegeClause = `AND (COALESCE(ir.college_id, u.college_id) = $${exactIdx}::varchar OR (${tokenCombined}))`;
+      }
     }
 
     const res = await pool.query<UnassignedStudentCandidate>(
@@ -606,7 +666,15 @@ export const batchesService = {
          COALESCE(ir.program_name, 'NEP Internship') AS "programName",
          COALESCE(ir.university_roll_number, u.university_roll_number) AS "universityRollNumber",
          COALESCE(ir.selected_pathway_id, ep.pathway_id) AS "selectedPathwayId",
-         COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title) AS "selectedPathwayTitle"
+         COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title) AS "selectedPathwayTitle",
+         CASE
+           WHEN COALESCE(irp.slug, ep.pathway_slug, '') ILIKE '%bsc-physics%' THEN 'B.Sc. Physics'
+           WHEN COALESCE(irp.slug, ep.pathway_slug, '') ILIKE '%bsc-chem%' THEN 'B.Sc. Chemistry'
+           WHEN COALESCE(irp.slug, ep.pathway_slug, '') ILIKE '%bsc-math%' THEN 'B.Sc. Mathematics'
+           WHEN COALESCE(irp.slug, ep.pathway_slug, '') ILIKE '%bsc-medical%' THEN 'B.Sc. Medical'
+           WHEN COALESCE(irp.slug, ep.pathway_slug, '') ILIKE '%biotechnology%' THEN 'B.Sc. Biotechnology'
+           ELSE NULL
+         END AS "streamLabel"
        FROM public.users u
        LEFT JOIN LATERAL (
          SELECT r.*
@@ -617,7 +685,7 @@ export const batchesService = {
        ) ir ON true
        LEFT JOIN public.pathways irp ON irp.id = ir.selected_pathway_id
        LEFT JOIN LATERAL (
-         SELECT p.id AS pathway_id, p.title AS pathway_title
+         SELECT p.id AS pathway_id, p.title AS pathway_title, p.slug AS pathway_slug
          FROM public.enrollments e
          JOIN public.pathways p ON p.id = COALESCE(e.pathway_id, e.item_id)
          WHERE e.user_id = u.id
@@ -683,16 +751,29 @@ export const batchesService = {
     return { students: sorted };
   },
 
-  async listInternshipTopics(): Promise<{ topics: string[] }> {
-    const res = await pool.query<{ title: string }>(
-      `SELECT DISTINCT title
-       FROM public.pathways
-       WHERE slug LIKE 'internship-%'
-         AND COALESCE(is_active, true) = true
-         AND title IS NOT NULL
-         AND TRIM(title) <> ''
-       ORDER BY title ASC`
-    );
-    return { topics: res.rows.map((r) => r.title) };
+  async listInternshipTopics(): Promise<{ topics: string[]; colleges: string[] }> {
+    const [topicsRes, collegesRes] = await Promise.all([
+      pool.query<{ title: string }>(
+        `SELECT DISTINCT title
+         FROM public.pathways
+         WHERE slug LIKE 'internship-%'
+           AND COALESCE(is_active, true) = true
+           AND title IS NOT NULL
+           AND TRIM(title) <> ''
+         ORDER BY title ASC`
+      ),
+      pool.query<{ name: string }>(
+        `SELECT DISTINCT name FROM (
+           SELECT TRIM(name) AS name FROM public.colleges WHERE name IS NOT NULL AND TRIM(name) <> ''
+           UNION
+           SELECT TRIM(college_name) AS name FROM public.internship_registrations WHERE college_name IS NOT NULL AND TRIM(college_name) <> ''
+         ) t
+         ORDER BY name ASC`
+      ),
+    ]);
+    return {
+      topics: topicsRes.rows.map((r) => r.title),
+      colleges: collegesRes.rows.map((r) => r.name),
+    };
   },
 };

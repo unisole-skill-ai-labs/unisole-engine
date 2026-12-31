@@ -26,12 +26,12 @@ v2BatchesRouter.get(
   })
 );
 
-// GET /api/v2/batches/topics — Distinct active internship field/topic titles across all branches
+// GET /api/v2/batches/topics — Distinct active internship field/topic titles & registered college names
 v2BatchesRouter.get(
   "/topics",
   asyncHandler(async (_req: CustomRequest, res: Response) => {
     const result = await batchesService.listInternshipTopics();
-    res.json({ topics: result.topics });
+    res.json({ topics: result.topics, colleges: result.colleges });
   })
 );
 
@@ -260,12 +260,12 @@ v2BatchesRouter.post(
   })
 );
 
-// GET /api/v2/batches/topics — Distinct active internship field/topic titles across all branches
+// GET /api/v2/batches/topics — Distinct active internship field/topic titles & registered college names
 v2BatchesRouter.get(
   "/topics",
   asyncHandler(async (_req: CustomRequest, res: Response) => {
     const result = await batchesService.listInternshipTopics();
-    res.json({ topics: result.topics });
+    res.json({ topics: result.topics, colleges: result.colleges });
   })
 );
 
