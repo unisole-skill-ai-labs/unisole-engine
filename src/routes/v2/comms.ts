@@ -85,7 +85,13 @@ v2CommsRouter.get(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
               bm.sender_role AS "senderRole", bm.channel,
               COALESCE(u.name, 'User') AS "senderName",
-              bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
+              bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt",
+              bm.delivered_at AS "deliveredAt", bm.read_at AS "readAt",
+              CASE
+                WHEN bm.read_at IS NOT NULL THEN 'read'
+                WHEN bm.delivered_at IS NOT NULL THEN 'delivered'
+                ELSE 'sent'
+              END AS status
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
        WHERE bm.batch_id = $1 ${chClause}
@@ -115,7 +121,13 @@ v2CommsRouter.get(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
               bm.sender_role AS "senderRole", bm.channel,
               COALESCE(u.name, 'User') AS "senderName",
-              bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
+              bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt",
+              bm.delivered_at AS "deliveredAt", bm.read_at AS "readAt",
+              CASE
+                WHEN bm.read_at IS NOT NULL THEN 'read'
+                WHEN bm.delivered_at IS NOT NULL THEN 'delivered'
+                ELSE 'sent'
+              END AS status
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
        WHERE bm.batch_id = $1 AND bm.student_id = $2 ${chClause}
@@ -158,14 +170,49 @@ v2CommsRouter.post(
     const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
-         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label, delivered_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
        RETURNING id, batch_id AS "batchId", student_id AS "studentId",
                  sender_role AS "senderRole", channel, text, attachment_label AS "attachmentLabel",
-                 created_at AS "sentAt"`,
+                 created_at AS "sentAt", delivered_at AS "deliveredAt", read_at AS "readAt",
+                 'delivered' AS status`,
       [id, batchId, studentId, req.user!.id, senderRole, channel, text, attachmentLabel]
     );
-    res.status(201).json({ message: ins.rows[0] });
+    res.status(201).json({
+      message: {
+        ...ins.rows[0],
+        senderName: req.user!.name || (senderRole === "ADMIN" ? "Admin" : "Mentor"),
+      },
+    });
+  })
+);
+
+// POST /api/v2/batches/:batchId/inbox/students/:studentId/read — Mark incoming student messages read
+v2CommsRouter.post(
+  "/inbox/students/:studentId/read",
+  blockDuringImpersonation("Mark thread read"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId, studentId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await assertStudentInBatch(studentId, batchId);
+    const admin = isAdminUser(req.user);
+    const requested = normalizeChannel(req.body?.channel);
+    const effectiveChannel = admin ? requested : "MENTOR";
+
+    const params: any[] = [batchId, studentId];
+    const chClause = effectiveChannel ? `AND channel = $${params.push(effectiveChannel)}` : "";
+    const upd = await pool.query(
+      `UPDATE public.batch_messages
+       SET read_at = NOW(),
+           delivered_at = COALESCE(delivered_at, NOW())
+       WHERE batch_id = $1
+         AND student_id = $2
+         AND sender_role = 'STUDENT'
+         AND read_at IS NULL
+         ${chClause}`,
+      params
+    );
+    res.json({ success: true, updatedCount: upd.rowCount || 0 });
   })
 );
 
@@ -180,6 +227,7 @@ v2CommsRouter.get(
     try {
       const result = await pool.query(
         `SELECT n.id, n.batch_id AS "batchId", n.title, n.body AS message, n.priority,
+                COALESCE(n.channel, 'In-App Only') AS channel,
                 n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
          FROM public.notices n
          LEFT JOIN public.users u ON u.id = n.sender_id
@@ -193,6 +241,7 @@ v2CommsRouter.get(
     } catch {
       const result = await pool.query(
         `SELECT n.id, NULL::varchar AS "batchId", n.title, n.body AS message, n.priority,
+                'In-App Only'::varchar AS channel,
                 n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
          FROM public.notices n
          LEFT JOIN public.users u ON u.id = n.sender_id
@@ -202,13 +251,40 @@ v2CommsRouter.get(
       );
       rows = result.rows;
     }
+
+    const noticeIds = rows.map((r) => r.id);
+    const receiptsByNotice = new Map<string, Array<{ studentId: string; readAt: string }>>();
+    if (noticeIds.length > 0) {
+      const memberIds = members.map((m) => m.userId);
+      if (memberIds.length > 0) {
+        const readRes = await pool
+          .query<{ notice_id: string; user_id: string; read_at: string }>(
+            `SELECT notice_id, user_id, read_at
+             FROM public.notice_reads
+             WHERE notice_id = ANY($1::varchar[]) AND user_id = ANY($2::varchar[])`,
+            [noticeIds, memberIds]
+          )
+          .catch(() => ({ rows: [] as Array<{ notice_id: string; user_id: string; read_at: string }> }));
+        for (const rr of readRes.rows) {
+          const list = receiptsByNotice.get(rr.notice_id) || [];
+          list.push({ studentId: rr.user_id, readAt: rr.read_at });
+          receiptsByNotice.set(rr.notice_id, list);
+        }
+      }
+    }
+
     res.json({
-      broadcasts: rows.map((r) => ({
-        ...r,
-        batchId: r.batchId || batchId,
-        isGlobal: r.batchId === null,
-        deliveredCount: members.length,
-      })),
+      broadcasts: rows.map((r) => {
+        const readReceipts = receiptsByNotice.get(r.id) || [];
+        return {
+          ...r,
+          batchId: r.batchId || batchId,
+          isGlobal: r.batchId === null,
+          deliveredCount: members.length,
+          seenCount: readReceipts.length,
+          readReceipts,
+        };
+      }),
     });
   })
 );
@@ -232,10 +308,10 @@ v2CommsRouter.post(
     let createdRow: any;
     try {
       const ins = await pool.query(
-        `INSERT INTO public.notices (id, batch_id, sender_id, sender_role, title, body, priority, target_roles, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, 'NORMAL', ARRAY['STUDENT']::text[], true)
-         RETURNING id, batch_id AS "batchId", title, body AS message, priority, created_at AS "sentAt"`,
-        [id, batchId, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
+        `INSERT INTO public.notices (id, batch_id, sender_id, sender_role, title, body, priority, channel, target_roles, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, 'NORMAL', $7, ARRAY['STUDENT']::text[], true)
+         RETURNING id, batch_id AS "batchId", title, body AS message, priority, channel, created_at AS "sentAt"`,
+        [id, batchId, req.user!.id, String(req.user!.role || "ADMIN"), title, body, channel]
       );
       createdRow = ins.rows[0];
     } catch {
@@ -245,7 +321,7 @@ v2CommsRouter.post(
          RETURNING id, title, body AS message, priority, created_at AS "sentAt"`,
         [id, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
       );
-      createdRow = { ...ins.rows[0], batchId };
+      createdRow = { ...ins.rows[0], batchId, channel };
     }
 
     let telegramDelivery: Record<string, any> | null = null;
@@ -292,6 +368,7 @@ v2CommsRouter.get(
   "/broadcasts/telegram",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     await assertBatchAccess(req.user, req.params.batchId);
+    const admin = isAdminUser(req.user);
     const { members } = await batchesService.getRoster(req.params.batchId);
     const userIds = members.map((m) => m.userId);
     let linkedSet = new Set<string>();
@@ -318,7 +395,7 @@ v2CommsRouter.get(
         studentId: s.userId,
         name: s.studentName,
         rollNumber: s.universityRollNumber,
-        phone: s.studentPhone,
+        phone: admin ? s.studentPhone : null,
         telegramVerified: linkedSet.has(s.userId),
         telegramHandle: handleMap.get(s.userId) || null,
       })),

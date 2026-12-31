@@ -427,11 +427,203 @@ v2MentorsRouter.post(
   })
 );
 
+// PATCH /api/v2/mentors/:mentorId — Update mentor profile (Admin only)
+v2MentorsRouter.patch(
+  "/:mentorId",
+  blockDuringImpersonation("Edit mentor"),
+  requireRole([...ADMIN_ROLES]),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { mentorId } = req.params;
+
+    const existingRes = await pool.query<{
+      id: string;
+      name: string | null;
+      email: string | null;
+      phone: string;
+      role: string;
+      is_active: boolean;
+      specialization: string | null;
+      mentor_row_id: string | null;
+      mentor_active: boolean | null;
+    }>(
+      `SELECT
+         u.id,
+         u.name,
+         u.email,
+         u.phone,
+         u.role,
+         u.is_active,
+         dm.id AS mentor_row_id,
+         dm.specialization,
+         dm.is_active AS mentor_active
+       FROM public.users u
+       LEFT JOIN LATERAL (
+         SELECT m.id, m.specialization, m.is_active
+         FROM public.mentors m
+         WHERE m.user_id = u.id
+         ORDER BY m.is_active DESC, m.updated_at DESC NULLS LAST, m.created_at DESC NULLS LAST
+         LIMIT 1
+       ) dm ON true
+       WHERE u.id = $1 AND (u.role = 'MENTOR' OR dm.id IS NOT NULL)
+       LIMIT 1`,
+      [mentorId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Mentor not found.");
+    }
+
+    const nextName =
+      req.body?.name !== undefined
+        ? String(req.body.name || "").trim()
+        : (existing.name || "Mentor");
+    if (!nextName) {
+      throw new ValidationError("Mentor name is required.");
+    }
+
+    const hasEmailField = req.body?.email !== undefined;
+    const nextEmail = hasEmailField
+      ? String(req.body.email || "").trim().toLowerCase() || null
+      : existing.email;
+
+    const hasPhoneField = req.body?.phone !== undefined;
+    const rawPhone = hasPhoneField
+      ? String(req.body.phone || "").trim().replace(/[^\d+]/g, "")
+      : "";
+    if (hasPhoneField && rawPhone && !/^\+[1-9]\d{6,14}$/.test(rawPhone)) {
+      throw new ValidationError("Phone must include country code (e.g. +919876543210).");
+    }
+    const nextPhone = hasPhoneField
+      ? rawPhone ||
+        (existing.phone?.startsWith("mnt_")
+          ? existing.phone
+          : `mnt_${crypto.randomBytes(4).toString("hex")}`)
+      : existing.phone;
+
+    const nextSpecialization =
+      req.body?.specialization !== undefined
+        ? String(req.body.specialization || "").trim() || "General Mentorship"
+        : existing.specialization || "General Mentorship";
+
+    const currentStatus =
+      Boolean(existing.mentor_active ?? true) && Boolean(existing.is_active)
+        ? "active"
+        : "inactive";
+    let nextStatus: "active" | "inactive" = currentStatus;
+    if (req.body?.status !== undefined) {
+      const s = String(req.body.status || "").trim().toLowerCase();
+      if (s !== "active" && s !== "inactive") {
+        throw new ValidationError("Status must be 'active' or 'inactive'.");
+      }
+      nextStatus = s;
+    }
+    const nextActive = nextStatus === "active";
+
+    if (nextEmail && nextEmail !== (existing.email || "").toLowerCase()) {
+      const dupEmail = await pool.query(
+        `SELECT id FROM public.users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1`,
+        [nextEmail, mentorId]
+      );
+      if (dupEmail.rows[0]) {
+        throw new ConflictError("A user with this email already exists.");
+      }
+    }
+    if (nextPhone && nextPhone !== existing.phone) {
+      const dupPhone = await pool.query(
+        `SELECT id FROM public.users WHERE phone = $1 AND id <> $2 LIMIT 1`,
+        [nextPhone, mentorId]
+      );
+      if (dupPhone.rows[0]) {
+        throw new ConflictError("A user with this phone already exists.");
+      }
+    }
+
+    await pool.query("BEGIN");
+    try {
+      if (existing.role === "MENTOR") {
+        await pool.query(
+          `UPDATE public.users
+           SET name = $1, email = $2, phone = $3, is_active = $4, updated_at = NOW()
+           WHERE id = $5`,
+          [nextName, nextEmail, nextPhone, nextActive, mentorId]
+        );
+      } else {
+        await pool.query(
+          `UPDATE public.users
+           SET name = $1, email = $2, phone = $3, updated_at = NOW()
+           WHERE id = $4`,
+          [nextName, nextEmail, nextPhone, mentorId]
+        );
+      }
+
+      if (existing.mentor_row_id) {
+        await pool.query(
+          `UPDATE public.mentors
+           SET specialization = $1, is_active = $2, updated_at = NOW()
+           WHERE user_id = $3`,
+          [nextSpecialization, nextActive, mentorId]
+        );
+      } else {
+        const mentorRowId = `mnt_${crypto.randomBytes(8).toString("hex")}`;
+        await pool.query(
+          `INSERT INTO public.mentors (id, user_id, specialization, is_active)
+           VALUES ($1, $2, $3, $4)`,
+          [mentorRowId, mentorId, nextSpecialization, nextActive]
+        );
+      }
+
+      if (!nextActive && currentStatus === "active") {
+        await pool.query(
+          `UPDATE public.internship_batches SET mentor_id = NULL, updated_at = NOW() WHERE mentor_id = $1`,
+          [mentorId]
+        );
+      }
+
+      await pool.query("COMMIT");
+    } catch (err) {
+      await pool.query("ROLLBACK");
+      throw err;
+    }
+
+    const updatedRes = await pool.query(
+      `SELECT
+         u.id,
+         COALESCE(u.name, 'Mentor') AS name,
+         u.email,
+         u.phone,
+         u.username,
+         (u.password IS NOT NULL) AS "hasLogin",
+         COALESCE(u.must_change_password, false) AS "mustChangePassword",
+         COALESCE(dm.specialization, 'General Mentorship') AS specialization,
+         CASE WHEN COALESCE(dm.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
+         u.created_at AS "joinedAt",
+         (
+           SELECT COUNT(DISTINCT b.id)::int
+           FROM public.internship_batches b
+           WHERE b.mentor_id = u.id AND b.status != 'ARCHIVED'
+         ) AS "batchCount"
+       FROM public.users u
+       LEFT JOIN LATERAL (
+         SELECT m.specialization, m.is_active
+         FROM public.mentors m
+         WHERE m.user_id = u.id
+         ORDER BY m.is_active DESC, m.updated_at DESC NULLS LAST, m.created_at DESC NULLS LAST
+         LIMIT 1
+       ) dm ON true
+       WHERE u.id = $1
+       LIMIT 1`,
+      [mentorId]
+    );
+
+    res.json({ mentor: updatedRes.rows[0] });
+  })
+);
+
 // DELETE /api/v2/mentors/:mentorId — Soft-deactivate mentor & unassign batches
 v2MentorsRouter.delete(
   "/:mentorId",
   blockDuringImpersonation("Delete mentor"),
-  requireRole(["SUPER_ADMIN", "ADMIN"]),
+  requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { mentorId } = req.params;
     const existsRes = await pool.query(

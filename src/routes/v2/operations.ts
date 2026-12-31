@@ -130,7 +130,10 @@ v2OperationsRouter.get(
          l.description,
          COALESCE(l.duration_minutes, 0) * 60 AS "durationSeconds",
          l.duration_minutes AS "durationMinutes",
+         l.meeting_link AS "classLink",
          l.video_url AS "videoUrl",
+         l.video_status AS "videoStatus",
+         l.scheduled_at AS "scheduledAt",
          l.status,
          l.created_at AS "createdAt",
          (lt.id IS NOT NULL) AS "hasTranscript",
@@ -148,8 +151,13 @@ v2OperationsRouter.get(
        ) lt ON true
        WHERE pc.pathway_id = $1
          AND l.is_active = true
-         AND l.video_url IS NOT NULL
-         AND BTRIM(l.video_url) <> ''
+         AND l.assignment_attachment IS NULL
+         AND (
+           (l.video_url IS NOT NULL AND BTRIM(l.video_url) <> '')
+           OR (l.meeting_link IS NOT NULL AND BTRIM(l.meeting_link) <> '')
+           OR l.video_status = 'PENDING'
+           OR l.video_provider = 'PENDING'
+         )
        ORDER BY cm.position ASC, ml.position ASC
        LIMIT 100`,
       [batch.pathwayId]
@@ -167,9 +175,19 @@ v2OperationsRouter.post(
     const title = String(req.body?.title || "").trim();
     if (!title) throw new ValidationError("Lecture title is required.");
 
-    const rawUrl = safeHttpUrl(req.body?.videoUrl || req.body?.meetingUrl) || "https://meet.google.com";
+    const rawClassLink = safeHttpUrl(req.body?.classLink || req.body?.meetingLink) || null;
+    const rawUrl = safeHttpUrl(req.body?.videoUrl) || null;
     const description = String(req.body?.description || "").trim() || null;
     const durationMinutes = Math.min(Math.max(Math.round(Number(req.body?.durationMinutes) || 60), 5), 480);
+    let scheduledAt: string | null = null;
+    if (req.body?.scheduledAt) {
+      const d = new Date(String(req.body.scheduledAt));
+      if (!Number.isNaN(d.getTime())) scheduledAt = d.toISOString();
+    } else if (req.body?.date) {
+      const rawDate = String(req.body.date).trim();
+      const d = new Date(`${rawDate}T12:00:00.000Z`);
+      if (!Number.isNaN(d.getTime())) scheduledAt = d.toISOString();
+    }
     const status = String(req.body?.status || "PUBLISHED").toUpperCase() === "DRAFT" ? "DRAFT" : "PUBLISHED";
 
     const { pathwayId, name } = await ensureBatchPathwayId(req.params.batchId);
@@ -178,9 +196,21 @@ v2OperationsRouter.post(
 
     await pool.query(
       `INSERT INTO public.lessons
-         (id, title, slug, description, video_url, video_provider, video_status, duration_minutes, status, is_active, lesson_resources)
-       VALUES ($1, $2, $3, $4, $5, 'YOUTUBE', 'READY', $6, $7, true, '[]'::jsonb)`,
-      [lessonId, title, slugify(title), description, rawUrl, durationMinutes, status]
+         (id, title, slug, description, meeting_link, video_url, video_provider, video_status, duration_minutes, scheduled_at, status, is_active, lesson_resources)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, '[]'::jsonb)`,
+      [
+        lessonId,
+        title,
+        slugify(title),
+        description,
+        rawClassLink,
+        rawUrl,
+        rawUrl ? "YOUTUBE" : "PENDING",
+        rawUrl ? "READY" : "PENDING",
+        durationMinutes,
+        scheduledAt,
+        status,
+      ]
     );
     await attachLessonToModule(moduleId, lessonId);
 
@@ -192,13 +222,165 @@ v2OperationsRouter.post(
         description,
         durationSeconds: durationMinutes * 60,
         durationMinutes,
+        classLink: rawClassLink,
         videoUrl: rawUrl,
+        videoStatus: rawUrl ? "READY" : "PENDING",
+        scheduledAt,
         status,
         hasTranscript: false,
         transcriptSummary: null,
         createdAt: new Date().toISOString(),
       },
     });
+  })
+);
+
+// PATCH /api/v2/batches/:batchId/lectures/:lectureId — Update lecture details, live classLink, or post-class videoUrl
+v2OperationsRouter.patch(
+  "/lectures/:lectureId",
+  blockDuringImpersonation("Update lecture"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+    const { lectureId } = req.params;
+    const ownsRes = await pool.query(
+      `SELECT l.id, l.title, l.description, l.duration_minutes, l.meeting_link, l.video_url, l.video_provider, l.video_status, l.scheduled_at, l.status
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       WHERE pc.pathway_id = $1 AND l.id = $2 AND l.is_active = true
+       LIMIT 1`,
+      [batch.pathwayId, lectureId]
+    );
+    const existing = ownsRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+
+    const nextTitle =
+      req.body?.title !== undefined
+        ? String(req.body.title || "").trim() || existing.title
+        : existing.title;
+    const nextDesc =
+      req.body?.description !== undefined
+        ? String(req.body.description || "").trim() || null
+        : existing.description;
+    const nextDuration =
+      req.body?.durationMinutes !== undefined
+        ? Math.min(Math.max(Math.round(Number(req.body.durationMinutes) || 60), 5), 480)
+        : existing.duration_minutes;
+
+    let nextClassLink: string | null = existing.meeting_link;
+    if (req.body?.classLink !== undefined || req.body?.meetingLink !== undefined) {
+      const rawCl = req.body?.classLink !== undefined ? req.body.classLink : req.body.meetingLink;
+      const trimmedCl = typeof rawCl === "string" ? rawCl.trim() : "";
+      if (trimmedCl) {
+        const parsedCl = safeHttpUrl(trimmedCl);
+        if (!parsedCl) throw new ValidationError("Enter a valid http:// or https:// class link.");
+        nextClassLink = parsedCl;
+      } else {
+        nextClassLink = null;
+      }
+    }
+
+    let nextUrl: string | null = existing.video_url;
+    let nextProvider: string = existing.video_provider || "PENDING";
+    let nextVideoStatus: string = existing.video_status || "PENDING";
+    if (req.body?.videoUrl !== undefined) {
+      const rawInput = req.body.videoUrl;
+      const trimmed = typeof rawInput === "string" ? rawInput.trim() : "";
+      if (trimmed) {
+        const parsedUrl = safeHttpUrl(trimmed);
+        if (!parsedUrl) throw new ValidationError("Enter a valid http:// or https:// video link.");
+        nextUrl = parsedUrl;
+        nextProvider = "YOUTUBE";
+        nextVideoStatus = "READY";
+      } else {
+        nextUrl = null;
+        nextProvider = "PENDING";
+        nextVideoStatus = "PENDING";
+      }
+    }
+
+    let nextScheduledAt: string | null = existing.scheduled_at;
+    if (req.body?.scheduledAt !== undefined) {
+      if (!req.body.scheduledAt) {
+        nextScheduledAt = null;
+      } else {
+        const d = new Date(String(req.body.scheduledAt));
+        if (!Number.isNaN(d.getTime())) nextScheduledAt = d.toISOString();
+      }
+    }
+
+    const upd = await pool.query(
+      `UPDATE public.lessons
+       SET title = $1,
+           description = $2,
+           duration_minutes = $3,
+           meeting_link = $4,
+           video_url = $5,
+           video_provider = $6,
+           video_status = $7,
+           scheduled_at = $8,
+           video_updated_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $9
+       RETURNING
+         id,
+         title,
+         'LECTURE' AS type,
+         description,
+         COALESCE(duration_minutes, 0) * 60 AS "durationSeconds",
+         duration_minutes AS "durationMinutes",
+         meeting_link AS "classLink",
+         video_url AS "videoUrl",
+         video_status AS "videoStatus",
+         scheduled_at AS "scheduledAt",
+         status,
+         created_at AS "createdAt"`,
+      [
+        nextTitle,
+        nextDesc,
+        nextDuration,
+        nextClassLink,
+        nextUrl,
+        nextProvider,
+        nextVideoStatus,
+        nextScheduledAt,
+        lectureId,
+      ]
+    );
+
+    res.json({ lecture: upd.rows[0] });
+  })
+);
+
+// DELETE /api/v2/batches/:batchId/lectures/:lectureId — Soft-delete lecture
+v2OperationsRouter.delete(
+  "/lectures/:lectureId",
+  blockDuringImpersonation("Delete lecture"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) throw new NotFoundError("Lecture not found in this batch.");
+    const upd = await pool.query(
+      `UPDATE public.lessons l
+       SET is_active = false, updated_at = NOW()
+       WHERE l.id = $1
+         AND EXISTS (
+           SELECT 1
+           FROM public.module_lessons ml
+           JOIN public.course_modules cm ON cm.module_id = ml.module_id
+           JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+           WHERE ml.lesson_id = l.id AND pc.pathway_id = $2
+         )
+       RETURNING l.id`,
+      [req.params.lectureId, batch.pathwayId]
+    );
+    if (!upd.rows[0]) throw new NotFoundError("Lecture not found in this batch.");
+    res.json({ success: true });
   })
 );
 
@@ -369,6 +551,38 @@ v2OperationsRouter.post(
     const language = String(req.body?.language || "en").trim().slice(0, 16) || "en";
     const transcript = await saveTranscriptVersion(lectureId, req.user!.id, rawText, language);
     res.status(201).json({ transcript });
+  })
+);
+
+// DELETE /api/v2/batches/:batchId/lectures/:lectureId/transcript — Remove active transcript
+v2OperationsRouter.delete(
+  "/lectures/:lectureId/transcript",
+  blockDuringImpersonation("Remove transcript"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      throw new NotFoundError("Lecture not found for this batch.");
+    }
+    const { lectureId } = req.params;
+    const lecCheck = await pool.query(
+      `SELECT l.id
+       FROM public.lessons l
+       JOIN public.module_lessons ml ON ml.lesson_id = l.id
+       JOIN public.course_modules cm ON cm.module_id = ml.module_id
+       JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+       WHERE l.id = $1 AND pc.pathway_id = $2
+       LIMIT 1`,
+      [lectureId, batch.pathwayId]
+    );
+    if (!lecCheck.rows[0]) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+
+    await pool.query(
+      `UPDATE public.lesson_transcripts SET is_active = false WHERE lesson_id = $1 AND is_active = true`,
+      [lectureId]
+    );
+    res.json({ success: true });
   })
 );
 
@@ -612,6 +826,32 @@ v2OperationsRouter.post(
   })
 );
 
+// DELETE /api/v2/batches/:batchId/materials/:materialId — Soft-delete study material
+v2OperationsRouter.delete(
+  "/materials/:materialId",
+  blockDuringImpersonation("Delete study material"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) throw new NotFoundError("Material not found in this batch.");
+    const upd = await pool.query(
+      `UPDATE public.lessons l
+       SET is_active = false, updated_at = NOW()
+       WHERE l.id = $1
+         AND EXISTS (
+           SELECT 1
+           FROM public.module_lessons ml
+           JOIN public.course_modules cm ON cm.module_id = ml.module_id
+           JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+           WHERE ml.lesson_id = l.id AND pc.pathway_id = $2
+         )
+       RETURNING l.id`,
+      [req.params.materialId, batch.pathwayId]
+    );
+    if (!upd.rows[0]) throw new NotFoundError("Material not found in this batch.");
+    res.json({ success: true });
+  })
+);
+
 // GET /api/v2/batches/:batchId/assignments
 v2OperationsRouter.get(
   "/assignments",
@@ -628,6 +868,9 @@ v2OperationsRouter.get(
          'ASSIGNMENT' AS type,
          l.description,
          l.deadline_at AS "deadlineAt",
+         l.assignment_attachment AS "assignmentAttachment",
+         COALESCE(NULLIF(l.assignment_attachment->>'maxMarks', '')::int, 100) AS "maxMarks",
+         l.assignment_attachment->>'url' AS "attachmentUrl",
          l.created_at AS "createdAt",
          COUNT(las.id)::int AS "submissionCount"
        FROM public.pathway_courses pc
@@ -696,6 +939,8 @@ v2OperationsRouter.post(
         type: "ASSIGNMENT",
         description,
         deadlineAt,
+        maxMarks: attachment.maxMarks,
+        attachmentUrl: attachment.url,
         submissionCount: 0,
         createdAt: new Date().toISOString(),
       },
@@ -718,6 +963,7 @@ v2OperationsRouter.get(
          las.text,
          las.links,
          las.files,
+         las.marks::float AS marks,
          las.review_status AS "reviewStatus",
          las.admin_comment AS "adminComment",
          las.created_at AS "submittedAt"
@@ -729,6 +975,32 @@ v2OperationsRouter.get(
       [req.params.batchId]
     );
     res.json({ submissions: result.rows });
+  })
+);
+
+// DELETE /api/v2/batches/:batchId/materials/:materialId — Soft-delete study material
+v2OperationsRouter.delete(
+  "/materials/:materialId",
+  blockDuringImpersonation("Delete study material"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) throw new NotFoundError("Material not found in this batch.");
+    const upd = await pool.query(
+      `UPDATE public.lessons l
+       SET is_active = false, updated_at = NOW()
+       WHERE l.id = $1
+         AND EXISTS (
+           SELECT 1
+           FROM public.module_lessons ml
+           JOIN public.course_modules cm ON cm.module_id = ml.module_id
+           JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+           WHERE ml.lesson_id = l.id AND pc.pathway_id = $2
+         )
+       RETURNING l.id`,
+      [req.params.materialId, batch.pathwayId]
+    );
+    if (!upd.rows[0]) throw new NotFoundError("Material not found in this batch.");
+    res.json({ success: true });
   })
 );
 
@@ -748,6 +1020,7 @@ v2OperationsRouter.get(
          las.text,
          las.links,
          las.files,
+         las.marks::float AS marks,
          las.review_status AS "reviewStatus",
          las.admin_comment AS "adminComment",
          las.created_at AS "submittedAt"
@@ -778,21 +1051,52 @@ v2OperationsRouter.patch(
       throw new ValidationError("Invalid reviewStatus.");
     }
 
-    const upd = await pool.query(
-      `UPDATE public.lesson_assignment_submissions las
-       SET review_status = $1,
-           admin_comment = $2,
-           reviewed_by = $3,
-           reviewed_at = NOW(),
-           updated_at = NOW()
-       WHERE las.id = $4
-         AND EXISTS (
-           SELECT 1 FROM public.internship_batch_members ibm
-           WHERE ibm.batch_id = $5 AND ibm.user_id = las.student_id
-         )
-       RETURNING las.id, las.review_status AS "reviewStatus", las.admin_comment AS "adminComment"`,
-      [reviewStatus, adminComment, req.user!.id, submissionId, batchId]
-    );
+    let marks: number | null | undefined = undefined;
+    if (req.body?.marks !== undefined) {
+      if (req.body.marks === null || req.body.marks === "") {
+        marks = null;
+      } else {
+        const parsedMarks = Number(req.body.marks);
+        if (!Number.isFinite(parsedMarks) || parsedMarks < 0 || parsedMarks > 500) {
+          throw new ValidationError("marks must be a number between 0 and 500.");
+        }
+        marks = parsedMarks;
+      }
+    }
+
+    const upd =
+      marks !== undefined
+        ? await pool.query(
+            `UPDATE public.lesson_assignment_submissions las
+             SET review_status = $1,
+                 admin_comment = $2,
+                 marks = $3,
+                 reviewed_by = $4,
+                 reviewed_at = NOW(),
+                 updated_at = NOW()
+             WHERE las.id = $5
+               AND EXISTS (
+                 SELECT 1 FROM public.internship_batch_members ibm
+                 WHERE ibm.batch_id = $6 AND ibm.user_id = las.student_id
+               )
+             RETURNING las.id, las.review_status AS "reviewStatus", las.admin_comment AS "adminComment", las.marks::float AS marks`,
+            [reviewStatus, adminComment, marks, req.user!.id, submissionId, batchId]
+          )
+        : await pool.query(
+            `UPDATE public.lesson_assignment_submissions las
+             SET review_status = $1,
+                 admin_comment = $2,
+                 reviewed_by = $3,
+                 reviewed_at = NOW(),
+                 updated_at = NOW()
+             WHERE las.id = $4
+               AND EXISTS (
+                 SELECT 1 FROM public.internship_batch_members ibm
+                 WHERE ibm.batch_id = $5 AND ibm.user_id = las.student_id
+               )
+             RETURNING las.id, las.review_status AS "reviewStatus", las.admin_comment AS "adminComment", las.marks::float AS marks`,
+            [reviewStatus, adminComment, req.user!.id, submissionId, batchId]
+          );
     if (!upd.rows[0]) {
       throw new NotFoundError("Submission not found in this batch.");
     }
@@ -800,17 +1104,22 @@ v2OperationsRouter.patch(
   })
 );
 
-// GET /api/v2/batches/:batchId/logbooks — Reuse logbookService
+// GET /api/v2/batches/:batchId/logbooks — Reuse logbookService (redact studentPhone for non-admin mentors)
 v2OperationsRouter.get(
   "/logbooks",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     await assertBatchAccess(req.user, req.params.batchId);
+    const admin = isAdminUser(req.user);
     const data = await logbookService.listReviewEntries({
       batchId: req.params.batchId,
       status: typeof req.query.status === "string" ? (req.query.status as any) : undefined,
       userId: typeof req.query.studentId === "string" ? req.query.studentId : undefined,
     });
-    res.json({ entries: data.entries });
+    res.json({
+      entries: admin
+        ? data.entries
+        : data.entries.map((e) => ({ ...e, studentPhone: null })),
+    });
   })
 );
 
@@ -823,7 +1132,7 @@ v2OperationsRouter.patch(
     if (!isAdminUser(req.user)) {
       await logbookService.assertMentorOwnsEntry(req.user!.id, req.params.entryId);
     }
-    const updated = await logbookService.verifyEntry(req.user!.id, req.params.entryId, req.body);
-    res.json({ entry: updated });
+    const result = await logbookService.verifyEntry(req.user!.id, req.params.entryId, req.body);
+    res.json(result);
   })
 );
