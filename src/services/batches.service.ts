@@ -635,7 +635,7 @@ export const batchesService = {
          )
          AND ($2::varchar IS NULL OR
            COALESCE(ir.selected_pathway_id, ep.pathway_id) = $2::varchar OR
-           COALESCE(ir.selected_pathway_title, ep.pathway_title) = $2::varchar
+           COALESCE(ir.selected_pathway_title, ep.pathway_title, '') ILIKE '%' || $2::varchar || '%'
          )
          ${collegeClause}
          AND ($3::varchar IS NULL OR
@@ -657,5 +657,18 @@ export const batchesService = {
       String(a.name || "").localeCompare(String(b.name || ""))
     );
     return { students: sorted };
+  },
+
+  async listInternshipTopics(): Promise<{ topics: string[] }> {
+    const res = await pool.query<{ title: string }>(
+      `SELECT DISTINCT title
+       FROM public.pathways
+       WHERE slug LIKE 'internship-%'
+         AND COALESCE(is_active, true) = true
+         AND title IS NOT NULL
+         AND TRIM(title) <> ''
+       ORDER BY title ASC`
+    );
+    return { topics: res.rows.map((r) => r.title) };
   },
 };
