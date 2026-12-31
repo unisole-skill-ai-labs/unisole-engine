@@ -30,7 +30,9 @@ const adminAuthUserLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 10,
   keyGenerator: (req) => {
-    const rawUser = String(req.body?.username || req.body?.phone || "anonymous").trim().toLowerCase();
+    const rawUser = String(req.body?.username || req.body?.email || req.body?.phone || "anonymous")
+      .trim()
+      .toLowerCase();
     return `admin_auth:user:${rawUser}`;
   },
   message: "Too many admin login attempts for this account, please try again in 15 minutes",

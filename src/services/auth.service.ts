@@ -79,9 +79,9 @@ function generateTokens(user: {
 }
 
 export const authService = {
-  async adminLogin(body: { username?: string; password?: string; phone?: string }) {
-    const { username, password, phone } = body;
-    const loginIdentifier = (username || phone || "").trim();
+  async adminLogin(body: { username?: string; email?: string; password?: string; phone?: string }) {
+    const { username, email, password, phone } = body;
+    const loginIdentifier = (username || email || phone || "").trim();
     if (!loginIdentifier) {
       throw new ValidationError("Username is required");
     }
@@ -92,11 +92,26 @@ export const authService = {
     const cleanLower = loginIdentifier.toLowerCase();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(loginIdentifier);
     const whereConditions = [
-      sql`LOWER(${users.username}) = ${cleanLower}`,
-      sql`LOWER(${users.email}) = ${cleanLower}`,
-      eq(users.phone, loginIdentifier),
-      eq(users.phone, `+91${loginIdentifier.slice(-10)}`),
+      sql`LOWER(BTRIM(COALESCE(${users.username}, ''))) = ${cleanLower}`,
+      sql`LOWER(BTRIM(COALESCE(${users.email}, ''))) = ${cleanLower}`,
     ];
+    if (!loginIdentifier.includes("@")) {
+      const compactPhone = loginIdentifier.replace(/[^\d+]/g, "");
+      const digitsOnly = loginIdentifier.replace(/\D/g, "");
+      if (digitsOnly.length >= 7) {
+        whereConditions.push(eq(users.phone, loginIdentifier));
+        if (compactPhone && compactPhone !== loginIdentifier) {
+          whereConditions.push(eq(users.phone, compactPhone));
+        }
+        if (digitsOnly.length >= 10) {
+          const last10 = digitsOnly.slice(-10);
+          whereConditions.push(eq(users.phone, `+91${last10}`));
+          whereConditions.push(
+            sql`RIGHT(REGEXP_REPLACE(COALESCE(${users.phone}, ''), '\\D', '', 'g'), 10) = ${last10}`
+          );
+        }
+      }
+    }
     if (isUuid) {
       whereConditions.push(eq(users.id, loginIdentifier));
     }
@@ -105,67 +120,90 @@ export const authService = {
       .select()
       .from(users)
       .where(or(...whereConditions))
-      .limit(1);
+      .limit(10);
 
-    const user = rows[0];
-    if (!user) {
+    if (rows.length === 0) {
       throw new UnauthorizedError("Invalid username or password");
     }
 
-    if (!user.isActive) {
-      throw new UnauthorizedError("Invalid username or password");
-    }
-
-    const userRoles = [
-      user.role,
-      ...(Array.isArray((user.metadata as any)?.roles) ? (user.metadata as any).roles : []),
+    const STAFF_ROLES = [
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MEMBER",
+      "SALES",
+      "MENTOR",
+      "SUPERVISOR",
+      "FACULTY_SUPERVISOR",
+      "COLLEGE_COORDINATOR",
+      "COURSE_MANAGER",
+      "PROGRAM_MANAGER",
     ];
 
-    const hasStaffPrivileges = userRoles.some((r) =>
-      [
-        "SUPER_ADMIN",
-        "ADMIN",
-        "MEMBER",
-        "SALES",
-        "MENTOR",
-        "SUPERVISOR",
-        "FACULTY_SUPERVISOR",
-        "COLLEGE_COORDINATOR",
-        "COURSE_MANAGER",
-        "PROGRAM_MANAGER",
-      ].includes(r)
-    );
+    const isStaffUser = (u: (typeof rows)[number]) => {
+      const roles = [
+        u.role,
+        ...(Array.isArray((u.metadata as any)?.roles) ? (u.metadata as any).roles : []),
+      ];
+      return roles.some((r) => STAFF_ROLES.includes(String(r || "").toUpperCase()));
+    };
 
-    if (!hasStaffPrivileges) {
+    const priorityScore = (u: (typeof rows)[number]) => {
+      const uName = (u.username || "").trim().toLowerCase();
+      const uEmail = (u.email || "").trim().toLowerCase();
+      let score = 0;
+      if (uName && uName === cleanLower) score += 100;
+      else if (uEmail && uEmail === cleanLower) score += 50;
+      if (u.password) score += 10;
+      return score;
+    };
+
+    // Filter to active staff accounts with a password set, ordered deterministically so
+    // duplicate student/inactive/passwordless rows sharing an email never shadow a mentor account.
+    const candidates = rows
+      .filter((u) => u.isActive && isStaffUser(u) && Boolean(u.password))
+      .sort((a, b) => {
+        const diff = priorityScore(b) - priorityScore(a);
+        if (diff !== 0) return diff;
+        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
+
+    if (candidates.length === 0) {
       throw new UnauthorizedError("Invalid username or password");
     }
 
-    let isMatch = false;
-    if (user.password) {
+    let matchedUser: (typeof rows)[number] | null = null;
+    for (const candidate of candidates) {
+      if (!candidate.password) continue;
+      let isMatch = false;
       try {
-        isMatch = await bcrypt.compare(password, user.password);
+        isMatch = await bcrypt.compare(password, candidate.password);
       } catch {
         isMatch = false;
       }
 
       // Legacy plaintext migration fallback (auto-upgrade to bcrypt hash on successful login)
-      if (!isMatch && user.password === password) {
+      if (!isMatch && candidate.password === password) {
         isMatch = true;
         const newHash = await bcrypt.hash(password, 10);
-        await usersRepository.update(user.id, { password: newHash });
+        await usersRepository.update(candidate.id, { password: newHash });
+      }
+
+      if (isMatch) {
+        matchedUser = candidate;
+        break;
       }
     }
 
-    if (!isMatch) {
+    if (!matchedUser) {
       throw new UnauthorizedError("Invalid username or password");
     }
 
-    const tokens = generateTokens(user);
-    const { password: _p, ...safeUser } = user;
+    const tokens = generateTokens(matchedUser);
+    const { password: _p, ...safeUser } = matchedUser;
     return {
       ...tokens,
-      user: { ...safeUser, mustChangePassword: Boolean(user.mustChangePassword) },
-      mustChangePassword: Boolean(user.mustChangePassword),
+      user: { ...safeUser, mustChangePassword: Boolean(matchedUser.mustChangePassword) },
+      mustChangePassword: Boolean(matchedUser.mustChangePassword),
     };
   },
 
