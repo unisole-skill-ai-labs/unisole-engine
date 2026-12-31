@@ -531,7 +531,35 @@ export const batchesService = {
     const includeUnpaid = Boolean(filters.includeUnpaid);
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
-    const queryParams: any[] = [batchId, pathwayId, program, search, limit, includeUnpaid];
+    const queryParams: any[] = [batchId, search, limit, includeUnpaid];
+    let fieldClause = "";
+    if (pathwayId) {
+      const fTokens = pathwayId
+        .split(/[\s,&/+.-]+/)
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      const fieldTextExpr = `LOWER(COALESCE(ir.selected_pathway_id, ep.pathway_id, '') || ' ' || COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title, '') || ' ' || COALESCE(irp.slug, ''))`;
+      const fClauses: string[] = [];
+      for (const tok of fTokens) {
+        queryParams.push(`%${tok}%`);
+        const pIdx = queryParams.length;
+        fClauses.push(`${fieldTextExpr} LIKE $${pIdx}::text`);
+      }
+      if (fClauses.length > 0) {
+        fieldClause = `AND (${fClauses.join(" AND ")})`;
+      }
+    }
+
+    let programClause = "";
+    if (program) {
+      const normProg = program.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (normProg) {
+        queryParams.push(`%${normProg}%`);
+        const pIdx = queryParams.length;
+        programClause = `AND REGEXP_REPLACE(LOWER(COALESCE(ir.program_name, 'NEP Internship')), '[^a-z0-9]', '', 'g') LIKE $${pIdx}::text`;
+      }
+    }
+
     let collegeClause = "";
     if (college) {
       const tokens = college
@@ -578,7 +606,7 @@ export const batchesService = {
          COALESCE(ir.program_name, 'NEP Internship') AS "programName",
          COALESCE(ir.university_roll_number, u.university_roll_number) AS "universityRollNumber",
          COALESCE(ir.selected_pathway_id, ep.pathway_id) AS "selectedPathwayId",
-         COALESCE(ir.selected_pathway_title, ep.pathway_title) AS "selectedPathwayTitle"
+         COALESCE(ir.selected_pathway_title, irp.title, ep.pathway_title) AS "selectedPathwayTitle"
        FROM public.users u
        LEFT JOIN LATERAL (
          SELECT r.*
@@ -587,6 +615,7 @@ export const batchesService = {
          ORDER BY r.created_at DESC
          LIMIT 1
        ) ir ON true
+       LEFT JOIN public.pathways irp ON irp.id = ir.selected_pathway_id
        LEFT JOIN LATERAL (
          SELECT p.id AS pathway_id, p.title AS pathway_title
          FROM public.enrollments e
@@ -605,7 +634,7 @@ export const batchesService = {
            WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
          ))
          AND (
-           $6::boolean = true
+           $4::boolean = true
            OR EXISTS (
              SELECT 1
              FROM public.enrollments e
@@ -633,23 +662,18 @@ export const batchesService = {
              WHERE b.id = $1::varchar
            ))
          )
-         AND ($2::varchar IS NULL OR
-           COALESCE(ir.selected_pathway_id, ep.pathway_id) = $2::varchar OR
-           COALESCE(ir.selected_pathway_title, ep.pathway_title, '') ILIKE '%' || $2::varchar || '%'
-         )
+         ${fieldClause}
          ${collegeClause}
-         AND ($3::varchar IS NULL OR
-           COALESCE(ir.program_name, 'NEP Internship') ILIKE '%' || $3::varchar || '%'
-         )
-         AND ($4::text IS NULL OR
-           u.name ILIKE $4::text OR
-           u.phone ILIKE $4::text OR
-           u.email ILIKE $4::text OR
-           COALESCE(ir.college_name, c.name, '') ILIKE $4::text OR
-           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $4::text
+         ${programClause}
+         AND ($2::text IS NULL OR
+           u.name ILIKE $2::text OR
+           u.phone ILIKE $2::text OR
+           u.email ILIKE $2::text OR
+           COALESCE(ir.college_name, c.name, '') ILIKE $2::text OR
+           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $2::text
          )
        ORDER BY u.id, u.name ASC NULLS LAST
-       LIMIT $5`,
+       LIMIT $3`,
       queryParams
     );
 
