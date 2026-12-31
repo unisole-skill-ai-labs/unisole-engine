@@ -1755,10 +1755,26 @@ export async function initializeDatabase() {
 
         ALTER TABLE "public"."notices"
           ADD COLUMN IF NOT EXISTS "batch_id" varchar(50) REFERENCES "public"."internship_batches"("id") ON DELETE CASCADE;
+        ALTER TABLE "public"."notices"
+          ADD COLUMN IF NOT EXISTS "channel" varchar(40) NOT NULL DEFAULT 'In-App Only';
         CREATE INDEX IF NOT EXISTS "idx_notices_batch_created"
           ON "public"."notices" ("batch_id", "created_at");
+
+        ALTER TABLE "public"."lessons"
+          ADD COLUMN IF NOT EXISTS "meeting_link" text,
+          ADD COLUMN IF NOT EXISTS "scheduled_at" timestamp with time zone;
+
+        ALTER TABLE "public"."batch_messages"
+          ADD COLUMN IF NOT EXISTS "delivered_at" timestamp with time zone,
+          ADD COLUMN IF NOT EXISTS "read_at" timestamp with time zone;
+        CREATE INDEX IF NOT EXISTS "idx_batch_messages_unread"
+          ON "public"."batch_messages" ("batch_id", "student_id", "channel")
+          WHERE "read_at" IS NULL;
+
+        ALTER TABLE "public"."lesson_assignment_submissions"
+          ADD COLUMN IF NOT EXISTS "marks" numeric;
       `);
-      console.log("[DB-INIT] ✅ Verified v2 batch_messages, mentor_ratings & notices.batch_id.");
+      console.log("[DB-INIT] ✅ Verified v2 batch_messages, mentor_ratings, notices & mentor portal columns.");
     } catch (v2Err) {
       console.warn("[DB-INIT] Warning creating v2 tables:", v2Err);
     }

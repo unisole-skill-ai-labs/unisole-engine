@@ -11,17 +11,122 @@ export const v2BatchesRouter: Router = Router();
 
 v2BatchesRouter.use(requireRole([...STAFF_ROLES]));
 
+async function enrichBatchesWithStats<T extends { id: string; pathwayId: string | null }>(
+  batches: T[]
+): Promise<Array<T & {
+  attendanceAvg: number | null;
+  completionAvg: number | null;
+  pendingLogs: number;
+  pendingSubmissions: number;
+  unreadMessages: number;
+}>> {
+  if (batches.length === 0) return [];
+  const batchIds = batches.map((b) => b.id);
+  const pathwayIds = Array.from(
+    new Set(batches.map((b) => b.pathwayId).filter((p): p is string => Boolean(p)))
+  );
+
+  const [attRes, lecRes, logRes, subRes, msgRes] = await Promise.all([
+    pool
+      .query<{ batch_id: string; avg_att: string }>(
+        `SELECT ibm.batch_id, ROUND(AVG(lar.attended_percentage))::int AS avg_att
+         FROM public.live_attendance_records lar
+         JOIN public.internship_batch_members ibm ON ibm.user_id = lar.student_id
+         WHERE ibm.batch_id = ANY($1::varchar[])
+         GROUP BY ibm.batch_id`,
+        [batchIds]
+      )
+      .catch(() => ({ rows: [] as Array<{ batch_id: string; avg_att: string }> })),
+    pathwayIds.length > 0
+      ? pool
+          .query<{ pathway_id: string; total: number; done: number }>(
+            `SELECT pc.pathway_id,
+                    COUNT(DISTINCT l.id)::int AS total,
+                    COUNT(DISTINCT CASE WHEN l.video_url IS NOT NULL AND BTRIM(l.video_url) <> '' THEN l.id END)::int AS done
+             FROM public.pathway_courses pc
+             JOIN public.course_modules cm ON cm.course_id = pc.course_id
+             JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+             JOIN public.lessons l ON l.id = ml.lesson_id
+             WHERE pc.pathway_id = ANY($1::varchar[])
+               AND l.is_active = true
+               AND l.assignment_attachment IS NULL
+               AND (
+                 (l.video_url IS NOT NULL AND BTRIM(l.video_url) <> '')
+                 OR (l.meeting_link IS NOT NULL AND BTRIM(l.meeting_link) <> '')
+                 OR l.video_status = 'PENDING'
+                 OR l.video_provider = 'PENDING'
+               )
+             GROUP BY pc.pathway_id`,
+            [pathwayIds]
+          )
+          .catch(() => ({ rows: [] as Array<{ pathway_id: string; total: number; done: number }> }))
+      : Promise.resolve({ rows: [] as Array<{ pathway_id: string; total: number; done: number }> }),
+    pool
+      .query<{ batch_id: string; cnt: number }>(
+        `SELECT batch_id, COUNT(*)::int AS cnt
+         FROM public.internship_logbook_entries
+         WHERE batch_id = ANY($1::varchar[]) AND status = 'SUBMITTED'
+         GROUP BY batch_id`,
+        [batchIds]
+      )
+      .catch(() => ({ rows: [] as Array<{ batch_id: string; cnt: number }> })),
+    pool
+      .query<{ batch_id: string; cnt: number }>(
+        `SELECT ibm.batch_id, COUNT(*)::int AS cnt
+         FROM public.lesson_assignment_submissions las
+         JOIN public.internship_batch_members ibm ON ibm.user_id = las.student_id
+         WHERE ibm.batch_id = ANY($1::varchar[]) AND las.review_status = 'NOT_REVIEWED'
+         GROUP BY ibm.batch_id`,
+        [batchIds]
+      )
+      .catch(() => ({ rows: [] as Array<{ batch_id: string; cnt: number }> })),
+    pool
+      .query<{ batch_id: string; cnt: number }>(
+        `SELECT batch_id, COUNT(*)::int AS cnt
+         FROM public.batch_messages
+         WHERE batch_id = ANY($1::varchar[])
+           AND sender_role = 'STUDENT'
+           AND channel = 'MENTOR'
+           AND read_at IS NULL
+         GROUP BY batch_id`,
+        [batchIds]
+      )
+      .catch(() => ({ rows: [] as Array<{ batch_id: string; cnt: number }> })),
+  ]);
+
+  const attMap = new Map(attRes.rows.map((r) => [r.batch_id, Number(r.avg_att)]));
+  const lecMap = new Map(
+    lecRes.rows.map((r) => [
+      r.pathway_id,
+      r.total > 0 ? Math.round((Number(r.done) / Number(r.total)) * 100) : null,
+    ])
+  );
+  const logMap = new Map(logRes.rows.map((r) => [r.batch_id, Number(r.cnt)]));
+  const subMap = new Map(subRes.rows.map((r) => [r.batch_id, Number(r.cnt)]));
+  const msgMap = new Map(msgRes.rows.map((r) => [r.batch_id, Number(r.cnt)]));
+
+  return batches.map((b) => ({
+    ...b,
+    attendanceAvg: attMap.has(b.id) ? attMap.get(b.id)! : null,
+    completionAvg: b.pathwayId && lecMap.has(b.pathwayId) ? lecMap.get(b.pathwayId)! : null,
+    pendingLogs: logMap.get(b.id) || 0,
+    pendingSubmissions: subMap.get(b.id) || 0,
+    unreadMessages: msgMap.get(b.id) || 0,
+  }));
+}
+
 // GET /api/v2/batches — Admins see all batches; mentors/supervisors see only assigned batches
 v2BatchesRouter.get(
   "/",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const status = typeof req.query.status === "string" ? (req.query.status as any) : undefined;
     const result = await batchesService.listBatches({ status });
-    const batches = isAdminUser(req.user)
+    const scoped = isAdminUser(req.user)
       ? result.batches
       : result.batches.filter(
           (b) => b.mentorId === req.user!.id || b.supervisorId === req.user!.id
         );
+    const batches = await enrichBatchesWithStats(scoped);
     res.json({ batches });
   })
 );
@@ -51,7 +156,8 @@ v2BatchesRouter.get(
   "/:batchId",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     await assertBatchAccess(req.user, req.params.batchId);
-    const batch = await batchesService.getBatchById(req.params.batchId);
+    const raw = await batchesService.getBatchById(req.params.batchId);
+    const [batch] = await enrichBatchesWithStats([raw]);
     res.json({ batch });
   })
 );
@@ -125,57 +231,94 @@ v2BatchesRouter.get(
   })
 );
 
-// GET /api/v2/batches/:batchId/students — Enriched with TG status, logbook hours & college fallback
+// GET /api/v2/batches/:batchId/students — Enriched with TG status, attendance, assignment score, logbook hours & college fallback
+// NOTE: Phone numbers are redacted (null) for non-admin mentors server-side.
 v2BatchesRouter.get(
   "/:batchId/students",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     await assertBatchAccess(req.user, req.params.batchId);
+    const admin = isAdminUser(req.user);
     const { batch, members } = await batchesService.getRoster(req.params.batchId);
     const userIds = members.map((m) => m.userId);
     const extraMap = new Map<
       string,
-      { telegramVerified: boolean; telegramHandle: string | null; logbookHours: number; userCollegeName: string | null }
+      {
+        telegramVerified: boolean;
+        telegramHandle: string | null;
+        logbookHours: number;
+        attendanceRate: number | null;
+        assignmentScoreAvg: number | null;
+        userCollegeName: string | null;
+      }
     >();
 
     if (userIds.length > 0) {
-      const uRes = await pool.query<{
-        id: string;
-        college_name: string | null;
-        telegram_chat_id: string | null;
-        telegram_username: string | null;
-      }>(
-        `SELECT id, college_name, telegram_chat_id::text, telegram_username
-         FROM public.users
-         WHERE id = ANY($1::varchar[])`,
-        [userIds]
-      ).catch(async () =>
-        pool.query<{
-          id: string;
-          college_name: string | null;
-          telegram_chat_id: string | null;
-          telegram_username: string | null;
-        }>(
-          `SELECT id, college_name, NULL::text AS telegram_chat_id, NULL::text AS telegram_username
-           FROM public.users
-           WHERE id = ANY($1::varchar[])`,
-          [userIds]
-        )
-      );
+      const [uRes, logRes, attRes, scoreRes] = await Promise.all([
+        pool
+          .query<{
+            id: string;
+            college_name: string | null;
+            telegram_chat_id: string | null;
+            telegram_username: string | null;
+          }>(
+            `SELECT id, college_name, telegram_chat_id::text, telegram_username
+             FROM public.users
+             WHERE id = ANY($1::varchar[])`,
+            [userIds]
+          )
+          .catch(async () =>
+            pool.query<{
+              id: string;
+              college_name: string | null;
+              telegram_chat_id: string | null;
+              telegram_username: string | null;
+            }>(
+              `SELECT id, college_name, NULL::text AS telegram_chat_id, NULL::text AS telegram_username
+               FROM public.users
+               WHERE id = ANY($1::varchar[])`,
+              [userIds]
+            )
+          ),
+        pool
+          .query<{ user_id: string; hours: string }>(
+            `SELECT user_id, COALESCE(SUM(hours_completed), 0)::float AS hours
+             FROM public.internship_logbook_entries
+             WHERE user_id = ANY($1::varchar[])
+             GROUP BY user_id`,
+            [userIds]
+          )
+          .catch(() => ({ rows: [] as Array<{ user_id: string; hours: string }> })),
+        pool
+          .query<{ student_id: string; avg_att: number }>(
+            `SELECT student_id, ROUND(AVG(attended_percentage))::int AS avg_att
+             FROM public.live_attendance_records
+             WHERE student_id = ANY($1::varchar[])
+             GROUP BY student_id`,
+            [userIds]
+          )
+          .catch(() => ({ rows: [] as Array<{ student_id: string; avg_att: number }> })),
+        pool
+          .query<{ student_id: string; avg_score: number }>(
+            `SELECT student_id, ROUND(AVG(marks))::int AS avg_score
+             FROM public.lesson_assignment_submissions
+             WHERE student_id = ANY($1::varchar[]) AND marks IS NOT NULL
+             GROUP BY student_id`,
+            [userIds]
+          )
+          .catch(() => ({ rows: [] as Array<{ student_id: string; avg_score: number }> })),
+      ]);
 
-      const logRes = await pool.query<{ user_id: string; hours: string }>(
-        `SELECT user_id, COALESCE(SUM(hours_completed), 0)::float AS hours
-         FROM public.internship_logbook_entries
-         WHERE user_id = ANY($1::varchar[])
-         GROUP BY user_id`,
-        [userIds]
-      );
       const hoursByUser = new Map(logRes.rows.map((r) => [r.user_id, Number(r.hours) || 0]));
+      const attByUser = new Map(attRes.rows.map((r) => [r.student_id, Number(r.avg_att)]));
+      const scoreByUser = new Map(scoreRes.rows.map((r) => [r.student_id, Number(r.avg_score)]));
 
       for (const r of uRes.rows) {
         extraMap.set(r.id, {
           telegramVerified: Boolean(r.telegram_chat_id),
           telegramHandle: r.telegram_username ? `@${r.telegram_username.replace(/^@/, "")}` : null,
           logbookHours: hoursByUser.get(r.id) || 0,
+          attendanceRate: attByUser.has(r.id) ? attByUser.get(r.id)! : null,
+          assignmentScoreAvg: scoreByUser.has(r.id) ? scoreByUser.get(r.id)! : null,
           userCollegeName: r.college_name || null,
         });
       }
@@ -186,10 +329,13 @@ v2BatchesRouter.get(
         const extra = extraMap.get(m.userId);
         return {
           ...m,
+          studentPhone: admin ? m.studentPhone : null,
           collegeName: m.collegeName || extra?.userCollegeName || batch.collegeName || null,
           telegramVerified: extra?.telegramVerified ?? false,
           telegramHandle: extra?.telegramHandle ?? null,
           logbookHours: extra?.logbookHours ?? 0,
+          attendanceRate: extra?.attendanceRate ?? null,
+          assignmentScoreAvg: extra?.assignmentScoreAvg ?? null,
         };
       }),
     });
@@ -257,15 +403,6 @@ v2BatchesRouter.post(
         logbookHours: 0,
       },
     });
-  })
-);
-
-// GET /api/v2/batches/topics — Distinct active internship field/topic titles & registered college names
-v2BatchesRouter.get(
-  "/topics",
-  asyncHandler(async (_req: CustomRequest, res: Response) => {
-    const result = await batchesService.listInternshipTopics();
-    res.json({ topics: result.topics, colleges: result.colleges });
   })
 );
 

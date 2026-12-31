@@ -46,7 +46,7 @@ v2Router.get(
           (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id WHERE ib.status != 'ARCHIVED') AS "totalStudents",
           (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id JOIN public.users u ON u.id = ibm.user_id WHERE ib.status != 'ARCHIVED' AND u.telegram_chat_id IS NOT NULL) AS "telegramVerified",
           (SELECT COUNT(*)::int FROM public.internship_logbook_entries WHERE status = 'SUBMITTED') AS "pendingLogsCount",
-          (SELECT COUNT(*)::int FROM public.lesson_assignment_submissions WHERE review_status = 'PENDING') AS "pendingSubsCount"
+          (SELECT COUNT(*)::int FROM public.lesson_assignment_submissions WHERE review_status IN ('NOT_REVIEWED', 'PENDING')) AS "pendingSubsCount"
       `),
       pool.query(`
         SELECT
@@ -80,7 +80,7 @@ v2Router.get(
           ORDER BY ibm.assigned_at DESC
           LIMIT 1
         ) ib ON true
-        WHERE s.review_status = 'PENDING'
+        WHERE s.review_status IN ('NOT_REVIEWED', 'PENDING')
         ORDER BY s.created_at DESC
         LIMIT 5
       `),
