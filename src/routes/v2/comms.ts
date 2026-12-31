@@ -3,18 +3,20 @@ import { Router, Response } from "express";
 import { pool } from "../../db";
 import { ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
-import { CustomRequest, requireRole } from "../../middleware/auth";
+import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
 import { batchesService } from "../../services/batches.service";
+import { STAFF_ROLES, assertBatchAccess, assertStudentInBatch } from "./authz";
 
 export const v2CommsRouter: Router = Router({ mergeParams: true });
 
-v2CommsRouter.use(requireRole(["SUPER_ADMIN", "ADMIN", "PROGRAM_MANAGER", "MENTOR"]));
+v2CommsRouter.use(requireRole([...STAFF_ROLES]));
 
 // GET /api/v2/batches/:batchId/inbox — Recent threads per student in batch
 v2CommsRouter.get(
   "/inbox",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
     const { members } = await batchesService.getRoster(batchId);
     const msgsRes = await pool.query(
       `SELECT DISTINCT ON (student_id)
@@ -40,11 +42,33 @@ v2CommsRouter.get(
   })
 );
 
+// GET /api/v2/batches/:batchId/inbox/messages — All messages in batch (chronological with deterministic tie-breaker)
+v2CommsRouter.get(
+  "/inbox/messages",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    const result = await pool.query(
+      `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
+              bm.sender_role AS "senderRole", COALESCE(u.name, 'User') AS "senderName",
+              bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
+       FROM public.batch_messages bm
+       LEFT JOIN public.users u ON u.id = bm.sender_user_id
+       WHERE bm.batch_id = $1
+       ORDER BY bm.created_at ASC, bm.id ASC`,
+      [batchId]
+    );
+    res.json({ messages: result.rows });
+  })
+);
+
 // GET /api/v2/batches/:batchId/inbox/students/:studentId
 v2CommsRouter.get(
   "/inbox/students/:studentId",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId, studentId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await assertStudentInBatch(studentId, batchId);
     const result = await pool.query(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
               bm.sender_role AS "senderRole", COALESCE(u.name, 'User') AS "senderName",
@@ -52,7 +76,7 @@ v2CommsRouter.get(
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
        WHERE bm.batch_id = $1 AND bm.student_id = $2
-       ORDER BY bm.created_at ASC`,
+       ORDER BY bm.created_at ASC, bm.id ASC`,
       [batchId, studentId]
     );
     res.json({ messages: result.rows });
@@ -62,8 +86,11 @@ v2CommsRouter.get(
 // POST /api/v2/batches/:batchId/inbox/students/:studentId
 v2CommsRouter.post(
   "/inbox/students/:studentId",
+  blockDuringImpersonation("Batch message"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId, studentId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await assertStudentInBatch(studentId, batchId);
     const text = String(req.body?.text || "").trim();
     const attachmentLabel =
       typeof req.body?.attachmentLabel === "string"
@@ -88,42 +115,84 @@ v2CommsRouter.post(
   })
 );
 
-// GET /api/v2/batches/:batchId/broadcasts
+// GET /api/v2/batches/:batchId/broadcasts — Scoped to this batch (+ global notices where batch_id IS NULL)
 v2CommsRouter.get(
   "/broadcasts",
-  asyncHandler(async (_req: CustomRequest, res: Response) => {
-    const result = await pool.query(
-      `SELECT n.id, n.title, n.body AS message, n.priority, n.created_at AS "sentAt",
-              COALESCE(u.name, 'Admin') AS "sentBy"
-       FROM public.notices n
-       LEFT JOIN public.users u ON u.id = n.sender_id
-       WHERE n.is_active = true
-       ORDER BY n.created_at DESC
-       LIMIT 50`
-    );
-    res.json({ broadcasts: result.rows });
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    const { members } = await batchesService.getRoster(batchId);
+    let rows: any[];
+    try {
+      const result = await pool.query(
+        `SELECT n.id, n.batch_id AS "batchId", n.title, n.body AS message, n.priority,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+         FROM public.notices n
+         LEFT JOIN public.users u ON u.id = n.sender_id
+         WHERE n.is_active = true
+           AND (n.batch_id IS NULL OR n.batch_id = $1)
+         ORDER BY n.created_at DESC
+         LIMIT 50`,
+        [batchId]
+      );
+      rows = result.rows;
+    } catch {
+      const result = await pool.query(
+        `SELECT n.id, NULL::varchar AS "batchId", n.title, n.body AS message, n.priority,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+         FROM public.notices n
+         LEFT JOIN public.users u ON u.id = n.sender_id
+         WHERE n.is_active = true
+         ORDER BY n.created_at DESC
+         LIMIT 50`
+      );
+      rows = result.rows;
+    }
+    res.json({
+      broadcasts: rows.map((r) => ({
+        ...r,
+        batchId: r.batchId || batchId,
+        isGlobal: r.batchId === null,
+        deliveredCount: members.length,
+      })),
+    });
   })
 );
 
 // POST /api/v2/batches/:batchId/broadcasts
 v2CommsRouter.post(
   "/broadcasts",
+  blockDuringImpersonation("Batch broadcast"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
     const title = String(req.body?.title || "").trim();
     const body = String(req.body?.message || req.body?.body || "").trim();
-    const channel = String(req.body?.channel || "In-App + Telegram");
+    const channel = String(req.body?.channel || "In-App Only");
     if (!title || !body) {
       throw new ValidationError("Broadcast title and message are required.");
     }
 
+    const { members } = await batchesService.getRoster(batchId);
     const id = `ntc_${crypto.randomBytes(8).toString("hex")}`;
-    const ins = await pool.query(
-      `INSERT INTO public.notices (id, sender_id, sender_role, title, body, priority, target_roles, is_active)
-       VALUES ($1, $2, $3, $4, $5, 'NORMAL', ARRAY['STUDENT']::text[], true)
-       RETURNING id, title, body AS message, priority, created_at AS "sentAt"`,
-      [id, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
-    );
+    let createdRow: any;
+    try {
+      const ins = await pool.query(
+        `INSERT INTO public.notices (id, batch_id, sender_id, sender_role, title, body, priority, target_roles, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, 'NORMAL', ARRAY['STUDENT']::text[], true)
+         RETURNING id, batch_id AS "batchId", title, body AS message, priority, created_at AS "sentAt"`,
+        [id, batchId, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
+      );
+      createdRow = ins.rows[0];
+    } catch {
+      const ins = await pool.query(
+        `INSERT INTO public.notices (id, sender_id, sender_role, title, body, priority, target_roles, is_active)
+         VALUES ($1, $2, $3, $4, $5, 'NORMAL', ARRAY['STUDENT']::text[], true)
+         RETURNING id, title, body AS message, priority, created_at AS "sentAt"`,
+        [id, req.user!.id, String(req.user!.role || "ADMIN"), title, body]
+      );
+      createdRow = { ...ins.rows[0], batchId };
+    }
 
     let telegramDelivery: Record<string, any> | null = null;
     if (channel !== "In-App Only") {
@@ -152,7 +221,15 @@ v2CommsRouter.post(
       }
     }
 
-    res.status(201).json({ broadcast: ins.rows[0], telegramDelivery });
+    res.status(201).json({
+      broadcast: {
+        ...createdRow,
+        channel,
+        sentBy: req.user!.name || "Admin",
+        deliveredCount: members.length,
+      },
+      telegramDelivery,
+    });
   })
 );
 
@@ -160,6 +237,7 @@ v2CommsRouter.post(
 v2CommsRouter.get(
   "/broadcasts/telegram",
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertBatchAccess(req.user, req.params.batchId);
     const { members } = await batchesService.getRoster(req.params.batchId);
     const userIds = members.map((m) => m.userId);
     let linkedSet = new Set<string>();

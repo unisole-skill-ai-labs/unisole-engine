@@ -1,12 +1,45 @@
 import crypto from "crypto";
 import { Router, Response } from "express";
 import { pool } from "../../db";
-import { ValidationError } from "../../errors";
+import { NotFoundError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation } from "../../middleware/auth";
 import { logbookService } from "../../services/logbook.service";
+import { assertStudentInBatch } from "./authz";
 
 export const v2StudentRouter: Router = Router();
+
+async function getStudentActiveBatch(studentId: string) {
+  const batchRes = await pool.query<{
+    id: string;
+    name: string;
+    pathwayId: string | null;
+    pathwayTitle: string | null;
+    collegeName: string | null;
+    schedule: string | null;
+    status: string;
+    mentorUserId: string | null;
+    mentorName: string;
+    supervisorId: string | null;
+    supervisorName: string | null;
+  }>(
+    `SELECT ib.id, ib.name, ib.pathway_id AS "pathwayId", p.title AS "pathwayTitle",
+            c.name AS "collegeName", ib.schedule_text AS schedule, ib.status,
+            ib.mentor_id AS "mentorUserId", COALESCE(mu.name, 'Unassigned') AS "mentorName",
+            ib.supervisor_id AS "supervisorId", su.name AS "supervisorName"
+     FROM public.internship_batch_members ibm
+     JOIN public.internship_batches ib ON ib.id = ibm.batch_id
+     LEFT JOIN public.pathways p ON p.id = ib.pathway_id
+     LEFT JOIN public.colleges c ON c.id = ib.college_id
+     LEFT JOIN public.users mu ON mu.id = ib.mentor_id
+     LEFT JOIN public.users su ON su.id = ib.supervisor_id
+     WHERE ibm.user_id = $1 AND ib.status != 'ARCHIVED'
+     ORDER BY ibm.assigned_at DESC
+     LIMIT 1`,
+    [studentId]
+  );
+  return batchRes.rows[0] || null;
+}
 
 // GET /api/v2/student/dashboard — Works for both Student & Masquerading Admin
 v2StudentRouter.get(
@@ -14,37 +47,212 @@ v2StudentRouter.get(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const studentId = req.user!.id;
     const userRes = await pool.query(
-      `SELECT id, name, email, phone, university_roll_number AS "rollNumber"
-       FROM public.users WHERE id = $1 LIMIT 1`,
-      [studentId]
-    );
-    const batchRes = await pool.query(
-      `SELECT ib.id, ib.name, ib.pathway_id AS "pathwayId", ib.schedule_text AS schedule,
-              ib.mentor_id AS "mentorUserId", COALESCE(mu.name, 'Unassigned') AS "mentorName"
-       FROM public.internship_batch_members ibm
-       JOIN public.internship_batches ib ON ib.id = ibm.batch_id
-       LEFT JOIN public.users mu ON mu.id = ib.mentor_id
-       WHERE ibm.user_id = $1 AND ib.status != 'ARCHIVED'
-       ORDER BY ibm.assigned_at DESC
+      `SELECT u.id, u.name, u.email, u.phone,
+              COALESCE(ir.university_roll_number, u.university_roll_number) AS "rollNumber",
+              COALESCE(ir.college_name, c.name, u.college_name) AS "collegeName",
+              (u.telegram_chat_id IS NOT NULL) AS "telegramVerified",
+              CASE WHEN u.telegram_username IS NOT NULL AND u.telegram_username <> ''
+                   THEN '@' || LTRIM(u.telegram_username, '@') ELSE NULL END AS "telegramHandle"
+       FROM public.users u
+       LEFT JOIN LATERAL (
+         SELECT college_name, college_id, university_roll_number
+         FROM public.internship_registrations
+         WHERE user_id = u.id
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) ir ON true
+       LEFT JOIN public.colleges c ON c.id = COALESCE(ir.college_id, u.college_id)
+       WHERE u.id = $1
        LIMIT 1`,
       [studentId]
     );
+    const batch = await getStudentActiveBatch(studentId);
 
     const logRes = await pool.query(
-      `SELECT COALESCE(SUM(hours_completed), 0)::float AS "logbookHours", COUNT(*)::int AS "logEntries"
+      `SELECT COALESCE(SUM(hours_completed), 0)::float AS "logbookHours",
+              COALESCE(SUM(CASE WHEN status = 'VERIFIED' THEN hours_completed ELSE 0 END), 0)::float AS "verifiedLogbookHours",
+              COUNT(*)::int AS "logEntries"
        FROM public.internship_logbook_entries WHERE user_id = $1`,
       [studentId]
     );
 
+    const stuRow = userRes.rows[0] || { id: studentId };
     res.json({
-      student: userRes.rows[0] || { id: studentId },
-      batch: batchRes.rows[0] || null,
+      student: {
+        ...stuRow,
+        collegeName: stuRow.collegeName || batch?.collegeName || null,
+      },
+      batch,
+      telegramVerified: Boolean(stuRow.telegramVerified),
       stats: {
         logbookHours: logRes.rows[0]?.logbookHours || 0,
+        verifiedLogbookHours: logRes.rows[0]?.verifiedLogbookHours || 0,
         logEntries: logRes.rows[0]?.logEntries || 0,
       },
       isImpersonation: Boolean(req.user?.isImpersonation || req.user?.act),
     });
+  })
+);
+
+// GET /api/v2/student/lectures — Lectures for student's active batch pathway
+v2StudentRouter.get(
+  "/lectures",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.pathwayId) return res.json({ lectures: [] });
+
+    const result = await pool.query(
+      `SELECT
+         l.id,
+         l.title,
+         'LECTURE' AS type,
+         l.description,
+         COALESCE(l.duration_minutes, 0) * 60 AS "durationSeconds",
+         l.duration_minutes AS "durationMinutes",
+         l.video_url AS "videoUrl",
+         l.status,
+         l.created_at AS "createdAt",
+         (lt.id IS NOT NULL) AS "hasTranscript",
+         LEFT(lt.normalized_text, 220) AS "transcriptSummary"
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       LEFT JOIN LATERAL (
+         SELECT t.id, t.normalized_text
+         FROM public.lesson_transcripts t
+         WHERE t.lesson_id = l.id AND t.is_active = true
+         ORDER BY t.version DESC
+         LIMIT 1
+       ) lt ON true
+       WHERE pc.pathway_id = $1
+         AND l.is_active = true
+         AND l.video_url IS NOT NULL
+         AND BTRIM(l.video_url) <> ''
+       ORDER BY cm.position ASC, ml.position ASC
+       LIMIT 100`,
+      [batch.pathwayId]
+    );
+    res.json({ lectures: result.rows });
+  })
+);
+
+// GET /api/v2/student/lectures/:lectureId/transcript
+v2StudentRouter.get(
+  "/lectures/:lectureId/transcript",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.pathwayId) throw new NotFoundError("Transcript not found.");
+    const result = await pool.query(
+      `SELECT lt.id, lt.lesson_id AS "lessonId", lt.version, lt.language,
+              lt.normalized_text AS "normalizedText", lt.segments,
+              lt.word_count AS "wordCount", lt.processing_status AS "processingStatus",
+              lt.created_at AS "createdAt"
+       FROM public.lesson_transcripts lt
+       JOIN public.module_lessons ml ON ml.lesson_id = lt.lesson_id
+       JOIN public.course_modules cm ON cm.module_id = ml.module_id
+       JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+       WHERE lt.lesson_id = $1 AND pc.pathway_id = $2 AND lt.is_active = true
+       ORDER BY lt.version DESC
+       LIMIT 1`,
+      [req.params.lectureId, batch.pathwayId]
+    );
+    if (!result.rows[0]) throw new NotFoundError("Transcript not found for this lecture.");
+    res.json({ transcript: result.rows[0] });
+  })
+);
+
+// GET /api/v2/student/materials
+v2StudentRouter.get(
+  "/materials",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.pathwayId) return res.json({ materials: [] });
+
+    const result = await pool.query(
+      `SELECT
+         l.id,
+         l.title,
+         COALESCE(NULLIF(UPPER(l.lesson_resources->0->>'type'), ''), 'DOCUMENT') AS type,
+         l.description,
+         l.content,
+         l.lesson_resources AS resources,
+         l.created_at AS "createdAt"
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       WHERE pc.pathway_id = $1
+         AND l.is_active = true
+         AND l.assignment_attachment IS NULL
+         AND l.deadline_at IS NULL
+         AND (
+           jsonb_array_length(COALESCE(l.lesson_resources, '[]'::jsonb)) > 0
+           OR (
+             l.content IS NOT NULL AND BTRIM(l.content) <> ''
+             AND (l.video_url IS NULL OR BTRIM(l.video_url) = '')
+           )
+         )
+       ORDER BY cm.position ASC, ml.position ASC
+       LIMIT 100`,
+      [batch.pathwayId]
+    );
+    res.json({ materials: result.rows });
+  })
+);
+
+// GET /api/v2/student/assignments — Assignments + student's own submission
+v2StudentRouter.get(
+  "/assignments",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.pathwayId) return res.json({ assignments: [], submissions: [] });
+
+    const aRes = await pool.query(
+      `SELECT
+         l.id,
+         l.title,
+         'ASSIGNMENT' AS type,
+         l.description,
+         l.deadline_at AS "deadlineAt",
+         l.created_at AS "createdAt"
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       WHERE pc.pathway_id = $1
+         AND l.is_active = true
+         AND (
+           l.assignment_attachment IS NOT NULL
+           OR l.deadline_at IS NOT NULL
+           OR EXISTS (
+             SELECT 1 FROM public.lesson_assignment_submissions s2
+             WHERE s2.assignment_id = l.id
+           )
+         )
+       ORDER BY cm.position ASC, ml.position ASC
+       LIMIT 100`,
+      [batch.pathwayId]
+    );
+
+    const sRes = await pool.query(
+      `SELECT
+         las.id,
+         las.assignment_id AS "assignmentId",
+         las.student_id AS "studentId",
+         las.text,
+         las.links,
+         las.files,
+         las.review_status AS "reviewStatus",
+         las.admin_comment AS "adminComment",
+         las.created_at AS "submittedAt"
+       FROM public.lesson_assignment_submissions las
+       WHERE las.student_id = $1
+       ORDER BY las.updated_at DESC`,
+      [req.user!.id]
+    );
+
+    res.json({ assignments: aRes.rows, submissions: sRes.rows });
   })
 );
 
@@ -75,6 +283,7 @@ v2StudentRouter.post(
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { lectureId } = req.params;
     const mentorUserId = String(req.body?.mentorUserId || "").trim();
+    const batchId = req.body?.batchId ? String(req.body.batchId).trim() : null;
     const rating = Number(req.body?.rating);
     const feedback =
       typeof req.body?.feedback === "string" ? req.body.feedback.trim() || null : null;
@@ -82,12 +291,15 @@ v2StudentRouter.post(
     if (!mentorUserId || !Number.isInteger(rating) || rating < 1 || rating > 5) {
       throw new ValidationError("mentorUserId and integer rating (1-5) are required.");
     }
+    if (batchId) {
+      await assertStudentInBatch(req.user!.id, batchId);
+    }
 
     const id = `rat_${crypto.randomBytes(8).toString("hex")}`;
     await pool.query(
       `INSERT INTO public.mentor_ratings (id, mentor_user_id, student_id, batch_id, lecture_id, rating, feedback)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [id, mentorUserId, req.user!.id, req.body?.batchId || null, lectureId, rating, feedback]
+      [id, mentorUserId, req.user!.id, batchId, lectureId, rating, feedback]
     );
     res.status(201).json({ success: true, id });
   })
@@ -104,7 +316,7 @@ v2StudentRouter.get(
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
        WHERE bm.student_id = $1
-       ORDER BY bm.created_at ASC`,
+       ORDER BY bm.created_at ASC, bm.id ASC`,
       [req.user!.id]
     );
     res.json({ messages: result.rows });
@@ -126,6 +338,7 @@ v2StudentRouter.post(
     if (!batchId || !text) {
       throw new ValidationError("batchId and text are required.");
     }
+    await assertStudentInBatch(req.user!.id, batchId);
 
     const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
@@ -140,20 +353,45 @@ v2StudentRouter.post(
   })
 );
 
-// GET /api/v2/student/announcements
+// GET /api/v2/student/announcements — Scoped to student's active batch (+ global notices where batch_id IS NULL)
 v2StudentRouter.get(
   "/announcements",
-  asyncHandler(async (_req: CustomRequest, res: Response) => {
-    const result = await pool.query(
-      `SELECT n.id, n.title, n.body AS message, n.priority, n.created_at AS "sentAt",
-              COALESCE(u.name, 'Admin') AS "sentBy"
-       FROM public.notices n
-       LEFT JOIN public.users u ON u.id = n.sender_id
-       WHERE n.is_active = true
-       ORDER BY n.created_at DESC
-       LIMIT 30`
-    );
-    res.json({ announcements: result.rows });
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    let rows: any[];
+    try {
+      const result = await pool.query(
+        `SELECT n.id, n.batch_id AS "batchId", n.title, n.body AS message, n.priority,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+         FROM public.notices n
+         LEFT JOIN public.users u ON u.id = n.sender_id
+         WHERE n.is_active = true
+           AND ('STUDENT' = ANY(n.target_roles) OR 'ALL' = ANY(n.target_roles))
+           AND (n.batch_id IS NULL OR ($1::varchar IS NOT NULL AND n.batch_id = $1::varchar))
+         ORDER BY n.created_at DESC
+         LIMIT 30`,
+        [batch?.id || null]
+      );
+      rows = result.rows;
+    } catch {
+      const result = await pool.query(
+        `SELECT n.id, NULL::varchar AS "batchId", n.title, n.body AS message, n.priority,
+                n.created_at AS "sentAt", COALESCE(u.name, 'Admin') AS "sentBy"
+         FROM public.notices n
+         LEFT JOIN public.users u ON u.id = n.sender_id
+         WHERE n.is_active = true
+           AND ('STUDENT' = ANY(n.target_roles) OR 'ALL' = ANY(n.target_roles))
+         ORDER BY n.created_at DESC
+         LIMIT 30`
+      );
+      rows = result.rows;
+    }
+    res.json({
+      announcements: rows.map((r) => ({
+        ...r,
+        isGlobal: r.batchId === null,
+      })),
+    });
   })
 );
 

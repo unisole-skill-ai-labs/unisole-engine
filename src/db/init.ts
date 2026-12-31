@@ -1748,8 +1748,13 @@ export async function initializeDatabase() {
         );
         CREATE INDEX IF NOT EXISTS "idx_mentor_ratings_mentor"
           ON "public"."mentor_ratings" ("mentor_user_id", "created_at");
+
+        ALTER TABLE "public"."notices"
+          ADD COLUMN IF NOT EXISTS "batch_id" varchar(50) REFERENCES "public"."internship_batches"("id") ON DELETE CASCADE;
+        CREATE INDEX IF NOT EXISTS "idx_notices_batch_created"
+          ON "public"."notices" ("batch_id", "created_at");
       `);
-      console.log("[DB-INIT] ✅ Verified v2 batch_messages & mentor_ratings tables.");
+      console.log("[DB-INIT] ✅ Verified v2 batch_messages, mentor_ratings & notices.batch_id.");
     } catch (v2Err) {
       console.warn("[DB-INIT] Warning creating v2 tables:", v2Err);
     }
