@@ -309,27 +309,36 @@ v2StudentRouter.post(
 v2StudentRouter.get(
   "/chat",
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const rawCh = String(req.query.channel || "").trim().toUpperCase();
+    const channelFilter = rawCh === "MENTOR" || rawCh === "ADMIN" ? rawCh : null;
+    const params: any[] = [req.user!.id];
+    const chClause = channelFilter ? `AND bm.channel = $${params.push(channelFilter)}` : "";
     const result = await pool.query(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.sender_role AS "senderRole",
+              bm.channel,
               COALESCE(u.name, 'User') AS "senderName", bm.text,
               bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
-       WHERE bm.student_id = $1
+       WHERE bm.student_id = $1 ${chClause}
        ORDER BY bm.created_at ASC, bm.id ASC`,
-      [req.user!.id]
+      params
     );
     res.json({ messages: result.rows });
   })
 );
 
-// POST /api/v2/student/chat — Blocked during Masquerade
+// POST /api/v2/student/chat — Blocked during Masquerade (channel: MENTOR = subject doubt, ADMIN = other support)
 v2StudentRouter.post(
   "/chat",
   blockDuringImpersonation("Student chat"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const batchId = String(req.body?.batchId || "").trim();
     const text = String(req.body?.text || "").trim();
+    const rawCh = req.body?.channel === undefined ? "MENTOR" : String(req.body.channel).trim().toUpperCase();
+    if (rawCh !== "MENTOR" && rawCh !== "ADMIN") {
+      throw new ValidationError("channel must be MENTOR or ADMIN.");
+    }
     const attachmentLabel =
       typeof req.body?.attachmentLabel === "string"
         ? req.body.attachmentLabel.trim() || null
@@ -343,11 +352,11 @@ v2StudentRouter.post(
     const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
-         (id, batch_id, student_id, sender_user_id, sender_role, text, attachment_label)
-       VALUES ($1, $2, $3, $3, 'STUDENT', $4, $5)
-       RETURNING id, batch_id AS "batchId", sender_role AS "senderRole", text,
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label)
+       VALUES ($1, $2, $3, $3, 'STUDENT', $4, $5, $6)
+       RETURNING id, batch_id AS "batchId", sender_role AS "senderRole", channel, text,
                  attachment_label AS "attachmentLabel", created_at AS "sentAt"`,
-      [id, batchId, req.user!.id, text, attachmentLabel]
+      [id, batchId, req.user!.id, rawCh, text, attachmentLabel]
     );
     res.status(201).json({ message: ins.rows[0] });
   })

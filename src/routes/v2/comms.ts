@@ -1,33 +1,58 @@
 import crypto from "crypto";
 import { Router, Response } from "express";
 import { pool } from "../../db";
-import { ValidationError } from "../../errors";
+import { ForbiddenError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
 import { batchesService } from "../../services/batches.service";
-import { STAFF_ROLES, assertBatchAccess, assertStudentInBatch } from "./authz";
+import { STAFF_ROLES, assertBatchAccess, assertStudentInBatch, isAdminUser } from "./authz";
 
 export const v2CommsRouter: Router = Router({ mergeParams: true });
 
 v2CommsRouter.use(requireRole([...STAFF_ROLES]));
 
-// GET /api/v2/batches/:batchId/inbox — Recent threads per student in batch
+function normalizeChannel(raw: unknown): "MENTOR" | "ADMIN" | null {
+  const up = String(raw || "").trim().toUpperCase();
+  if (up === "MENTOR" || up === "ADMIN") return up;
+  return null;
+}
+
+// GET /api/v2/batches/:batchId/inbox — Recent threads per student (Mentor sees only MENTOR doubts; Admin sees BOTH)
 v2CommsRouter.get(
   "/inbox",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId } = req.params;
     await assertBatchAccess(req.user, batchId);
+    const admin = isAdminUser(req.user);
+    const requested = normalizeChannel(req.query.channel);
+
+    if (!admin && requested === "ADMIN") {
+      const { members } = await batchesService.getRoster(batchId);
+      return res.json({
+        threads: members.map((stu) => ({
+          studentId: stu.userId,
+          studentName: stu.studentName,
+          rollNumber: stu.universityRollNumber,
+          lastMessage: null,
+        })),
+      });
+    }
+
+    const effectiveChannel = admin ? requested : "MENTOR";
     const { members } = await batchesService.getRoster(batchId);
+    const params: any[] = [batchId];
+    const chClause = effectiveChannel ? `AND channel = $${params.push(effectiveChannel)}` : "";
     const msgsRes = await pool.query(
       `SELECT DISTINCT ON (student_id)
          student_id AS "studentId",
          sender_role AS "senderRole",
+         channel,
          text,
          created_at AS "sentAt"
        FROM public.batch_messages
-       WHERE batch_id = $1
+       WHERE batch_id = $1 ${chClause}
        ORDER BY student_id, created_at DESC`,
-      [batchId]
+      params
     );
     const lastByStudent = new Map(msgsRes.rows.map((r: any) => [r.studentId, r]));
 
@@ -42,21 +67,30 @@ v2CommsRouter.get(
   })
 );
 
-// GET /api/v2/batches/:batchId/inbox/messages — All messages in batch (chronological with deterministic tie-breaker)
+// GET /api/v2/batches/:batchId/inbox/messages — Mentor sees ONLY MENTOR doubts; Admin sees BOTH (optional ?channel=)
 v2CommsRouter.get(
   "/inbox/messages",
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const { batchId } = req.params;
     await assertBatchAccess(req.user, batchId);
+    const admin = isAdminUser(req.user);
+    const requested = normalizeChannel(req.query.channel);
+    if (!admin && requested === "ADMIN") {
+      return res.json({ messages: [] });
+    }
+    const effectiveChannel = admin ? requested : "MENTOR";
+    const params: any[] = [batchId];
+    const chClause = effectiveChannel ? `AND bm.channel = $${params.push(effectiveChannel)}` : "";
     const result = await pool.query(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
-              bm.sender_role AS "senderRole", COALESCE(u.name, 'User') AS "senderName",
+              bm.sender_role AS "senderRole", bm.channel,
+              COALESCE(u.name, 'User') AS "senderName",
               bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
-       WHERE bm.batch_id = $1
+       WHERE bm.batch_id = $1 ${chClause}
        ORDER BY bm.created_at ASC, bm.id ASC`,
-      [batchId]
+      params
     );
     res.json({ messages: result.rows });
   })
@@ -69,15 +103,24 @@ v2CommsRouter.get(
     const { batchId, studentId } = req.params;
     await assertBatchAccess(req.user, batchId);
     await assertStudentInBatch(studentId, batchId);
+    const admin = isAdminUser(req.user);
+    const requested = normalizeChannel(req.query.channel);
+    if (!admin && requested === "ADMIN") {
+      return res.json({ messages: [] });
+    }
+    const effectiveChannel = admin ? requested : "MENTOR";
+    const params: any[] = [batchId, studentId];
+    const chClause = effectiveChannel ? `AND bm.channel = $${params.push(effectiveChannel)}` : "";
     const result = await pool.query(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.student_id AS "studentId",
-              bm.sender_role AS "senderRole", COALESCE(u.name, 'User') AS "senderName",
+              bm.sender_role AS "senderRole", bm.channel,
+              COALESCE(u.name, 'User') AS "senderName",
               bm.text, bm.attachment_label AS "attachmentLabel", bm.created_at AS "sentAt"
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
-       WHERE bm.batch_id = $1 AND bm.student_id = $2
+       WHERE bm.batch_id = $1 AND bm.student_id = $2 ${chClause}
        ORDER BY bm.created_at ASC, bm.id ASC`,
-      [batchId, studentId]
+      params
     );
     res.json({ messages: result.rows });
   })
@@ -91,6 +134,16 @@ v2CommsRouter.post(
     const { batchId, studentId } = req.params;
     await assertBatchAccess(req.user, batchId);
     await assertStudentInBatch(studentId, batchId);
+    const admin = isAdminUser(req.user);
+    const rawChannel = req.body?.channel;
+    const channel: "MENTOR" | "ADMIN" = rawChannel
+      ? normalizeChannel(rawChannel) || "MENTOR"
+      : "MENTOR";
+
+    if (!admin && channel === "ADMIN") {
+      throw new ForbiddenError("Only admins can reply on the admin support channel.");
+    }
+
     const text = String(req.body?.text || "").trim();
     const attachmentLabel =
       typeof req.body?.attachmentLabel === "string"
@@ -101,15 +154,16 @@ v2CommsRouter.post(
       throw new ValidationError("Message text is required.");
     }
 
+    const senderRole = admin && channel === "ADMIN" ? "ADMIN" : "MENTOR";
     const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
-         (id, batch_id, student_id, sender_user_id, sender_role, text, attachment_label)
-       VALUES ($1, $2, $3, $4, 'MENTOR', $5, $6)
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id, batch_id AS "batchId", student_id AS "studentId",
-                 sender_role AS "senderRole", text, attachment_label AS "attachmentLabel",
+                 sender_role AS "senderRole", channel, text, attachment_label AS "attachmentLabel",
                  created_at AS "sentAt"`,
-      [id, batchId, studentId, req.user!.id, text, attachmentLabel]
+      [id, batchId, studentId, req.user!.id, senderRole, channel, text, attachmentLabel]
     );
     res.status(201).json({ message: ins.rows[0] });
   })

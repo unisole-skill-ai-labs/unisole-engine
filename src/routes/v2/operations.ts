@@ -1,10 +1,19 @@
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { Router, Response } from "express";
 import { pool } from "../../db";
 import { NotFoundError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
+import {
+  buildStoredFileName,
+  getFileStorageProvider,
+  getStorageProviderForRecord,
+  isStorageStrict,
+} from "../../services/file-storage.service";
 import { logbookService } from "../../services/logbook.service";
+import { cleanupTempFiles, parseMultipartToTempFiles } from "../../utils/multipart-upload";
 import { STAFF_ROLES, assertBatchAccess, isAdminUser } from "./authz";
 
 export const v2OperationsRouter: Router = Router({ mergeParams: true });
@@ -223,6 +232,114 @@ v2OperationsRouter.get(
   })
 );
 
+const TRANSCRIPT_ALLOWED_EXTS = new Set([".txt", ".md", ".vtt", ".srt"]);
+const TRANSCRIPT_MAX_BYTES = 5 * 1024 * 1024;
+const MATERIAL_MAX_BYTES = 25 * 1024 * 1024;
+const MATERIAL_EXECUTABLE_EXTS = new Set([
+  ".exe", ".sh", ".bat", ".cmd", ".msi", ".dll", ".ps1", ".vbs", ".app", ".bin", ".com", ".scr", ".jar",
+]);
+const MATERIAL_ALLOWED_EXTS = new Set([
+  ".pdf", ".ppt", ".pptx", ".doc", ".docx", ".txt", ".md", ".csv",
+  ".xls", ".xlsx", ".json", ".zip", ".png", ".jpg", ".jpeg", ".webp",
+  ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".sql", ".html", ".css", ".mp4",
+]);
+
+function parseUploadedTranscriptText(raw: string, ext: string): string {
+  const cleaned = raw.replace(/^\uFEFF/, "");
+  if (ext === ".vtt" || ext === ".srt") {
+    return cleaned
+      .split(/\r?\n/)
+      .map((ln) => ln.trim())
+      .filter((ln) => {
+        if (!ln) return false;
+        if (ln.toUpperCase() === "WEBVTT") return false;
+        if (/^\d+$/.test(ln)) return false;
+        if (/^\d{1,2}:\d{2}(:\d{2})?[.,]\d{3}\s*-->\s*/.test(ln)) return false;
+        if (/^(NOTE|STYLE|REGION)\b/i.test(ln)) return false;
+        return true;
+      })
+      .join("\n");
+  }
+  return cleaned;
+}
+
+function inferMaterialFormat(ext: string, explicit?: string): string {
+  if (explicit && ["PDF", "SLIDES", "CODE", "VIDEO", "DOCUMENT"].includes(explicit.toUpperCase())) {
+    return explicit.toUpperCase();
+  }
+  if (ext === ".pdf") return "PDF";
+  if ([".ppt", ".pptx"].includes(ext)) return "SLIDES";
+  if ([".mp4"].includes(ext)) return "VIDEO";
+  if ([".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".sql", ".html", ".css", ".json", ".zip"].includes(ext)) {
+    return "CODE";
+  }
+  return "DOCUMENT";
+}
+
+async function saveTranscriptVersion(
+  lectureId: string,
+  userId: string,
+  rawText: string,
+  language: string
+) {
+  const lines = rawText.split(/\r?\n/).map((ln) => ln.trim()).filter(Boolean);
+  if (lines.length === 0) throw new ValidationError("Transcript text is required.");
+  const normalizedText = lines.join("\n");
+  const wordCount = normalizedText.split(/\s+/).filter(Boolean).length;
+  const tokenEstimate = Math.max(1, Math.round(wordCount * 1.35));
+  const contentHash = crypto.createHash("sha256").update(normalizedText).digest("hex");
+  const segments = lines.map((text, idx) => ({ start: idx * 15, end: (idx + 1) * 15, text }));
+
+  const verRes = await pool.query<{ next_ver: number }>(
+    `SELECT COALESCE(MAX(version), 0)::int + 1 AS next_ver FROM public.lesson_transcripts WHERE lesson_id = $1`,
+    [lectureId]
+  );
+  const version = verRes.rows[0]?.next_ver || 1;
+  const id = `tr_${crypto.randomBytes(8).toString("hex")}`;
+
+  await pool.query("BEGIN");
+  try {
+    await pool.query(
+      `UPDATE public.lesson_transcripts SET is_active = false WHERE lesson_id = $1 AND is_active = true`,
+      [lectureId]
+    );
+    await pool.query(
+      `INSERT INTO public.lesson_transcripts
+         (id, lesson_id, version, is_active, source_format, language, raw_text, normalized_text, segments, content_hash, token_estimate, word_count, processing_status, created_by)
+       VALUES ($1, $2, $3, true, 'TXT', $4, $5, $6, $7::jsonb, $8, $9, $10, 'COMPLETED', $11)`,
+      [
+        id,
+        lectureId,
+        version,
+        language,
+        rawText,
+        normalizedText,
+        JSON.stringify(segments),
+        contentHash,
+        tokenEstimate,
+        wordCount,
+        userId,
+      ]
+    );
+    await pool.query("COMMIT");
+  } catch (err) {
+    await pool.query("ROLLBACK");
+    throw err;
+  }
+
+  return {
+    id,
+    lessonId: lectureId,
+    version,
+    language,
+    normalizedText,
+    segments,
+    wordCount,
+    processingStatus: "COMPLETED",
+    createdAt: new Date().toISOString(),
+  };
+}
+
 // POST /api/v2/batches/:batchId/lectures/:lectureId/transcript — Upload / replace active transcript
 v2OperationsRouter.post(
   "/lectures/:lectureId/transcript",
@@ -250,64 +367,59 @@ v2OperationsRouter.post(
     const rawText = String(req.body?.text || req.body?.rawText || "").trim();
     if (!rawText) throw new ValidationError("Transcript text is required.");
     const language = String(req.body?.language || "en").trim().slice(0, 16) || "en";
+    const transcript = await saveTranscriptVersion(lectureId, req.user!.id, rawText, language);
+    res.status(201).json({ transcript });
+  })
+);
 
-    const lines = rawText.split(/\r?\n/).map((ln) => ln.trim()).filter(Boolean);
-    const normalizedText = lines.join("\n");
-    const wordCount = normalizedText.split(/\s+/).filter(Boolean).length;
-    const tokenEstimate = Math.max(1, Math.round(wordCount * 1.35));
-    const contentHash = crypto.createHash("sha256").update(normalizedText).digest("hex");
-    const segments = lines.map((text, idx) => ({ start: idx * 15, end: (idx + 1) * 15, text }));
-
-    const verRes = await pool.query<{ next_ver: number }>(
-      `SELECT COALESCE(MAX(version), 0)::int + 1 AS next_ver FROM public.lesson_transcripts WHERE lesson_id = $1`,
-      [lectureId]
+// POST /api/v2/batches/:batchId/lectures/:lectureId/transcript/upload — Multipart local file upload (.txt, .md, .vtt, .srt)
+v2OperationsRouter.post(
+  "/lectures/:lectureId/transcript/upload",
+  blockDuringImpersonation("Upload transcript file"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      throw new NotFoundError("Lecture not found for this batch.");
+    }
+    const { lectureId } = req.params;
+    const lecCheck = await pool.query(
+      `SELECT l.id
+       FROM public.lessons l
+       JOIN public.module_lessons ml ON ml.lesson_id = l.id
+       JOIN public.course_modules cm ON cm.module_id = ml.module_id
+       JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+       WHERE l.id = $1 AND pc.pathway_id = $2
+       LIMIT 1`,
+      [lectureId, batch.pathwayId]
     );
-    const version = verRes.rows[0]?.next_ver || 1;
-    const id = `tr_${crypto.randomBytes(8).toString("hex")}`;
-
-    await pool.query("BEGIN");
-    try {
-      await pool.query(
-        `UPDATE public.lesson_transcripts SET is_active = false WHERE lesson_id = $1 AND is_active = true`,
-        [lectureId]
-      );
-      await pool.query(
-        `INSERT INTO public.lesson_transcripts
-           (id, lesson_id, version, is_active, source_format, language, raw_text, normalized_text, segments, content_hash, token_estimate, word_count, processing_status, created_by)
-         VALUES ($1, $2, $3, true, 'TXT', $4, $5, $6, $7::jsonb, $8, $9, $10, 'COMPLETED', $11)`,
-        [
-          id,
-          lectureId,
-          version,
-          language,
-          rawText,
-          normalizedText,
-          JSON.stringify(segments),
-          contentHash,
-          tokenEstimate,
-          wordCount,
-          req.user!.id,
-        ]
-      );
-      await pool.query("COMMIT");
-    } catch (err) {
-      await pool.query("ROLLBACK");
-      throw err;
+    if (!lecCheck.rows[0]) {
+      throw new NotFoundError("Lecture not found in this batch.");
     }
 
-    res.status(201).json({
-      transcript: {
-        id,
-        lessonId: lectureId,
-        version,
-        language,
-        normalizedText,
-        segments,
-        wordCount,
-        processingStatus: "COMPLETED",
-        createdAt: new Date().toISOString(),
+    const parsed = await parseMultipartToTempFiles(req, {
+      maxFiles: 1,
+      maxTotalBytes: TRANSCRIPT_MAX_BYTES,
+      validateFile: (originalName) => {
+        const ext = path.extname(originalName || "").toLowerCase();
+        if (!TRANSCRIPT_ALLOWED_EXTS.has(ext)) {
+          return { ok: false, error: `Unsupported transcript file (${ext || "unknown"}). Allowed: .txt, .md, .vtt, .srt.` };
+        }
+        return { ok: true, maxFileBytes: TRANSCRIPT_MAX_BYTES };
       },
     });
+    try {
+      const file = parsed.files[0];
+      if (!file) throw new ValidationError("Transcript file is required.");
+      const ext = path.extname(file.originalName || "").toLowerCase();
+      const raw = fs.readFileSync(file.tempPath, "utf8");
+      const text = parseUploadedTranscriptText(raw, ext).trim();
+      if (!text) throw new ValidationError("Uploaded transcript file is empty.");
+      const language = String(parsed.fields.language || "en").trim().slice(0, 16) || "en";
+      const transcript = await saveTranscriptVersion(lectureId, req.user!.id, text, language);
+      res.status(201).json({ transcript });
+    } finally {
+      cleanupTempFiles(parsed.files);
+    }
   })
 );
 
@@ -396,6 +508,107 @@ v2OperationsRouter.post(
         createdAt: new Date().toISOString(),
       },
     });
+  })
+);
+
+// POST /api/v2/batches/:batchId/materials/upload — Multipart local file upload (stored via Drive/local provider)
+v2OperationsRouter.post(
+  "/materials/upload",
+  blockDuringImpersonation("Upload study material file"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertBatchAccess(req.user, req.params.batchId);
+    const parsed = await parseMultipartToTempFiles(req, {
+      maxFiles: 1,
+      maxTotalBytes: MATERIAL_MAX_BYTES,
+      validateFile: (originalName) => {
+        const ext = path.extname(originalName || "").toLowerCase();
+        if (MATERIAL_EXECUTABLE_EXTS.has(ext) || !MATERIAL_ALLOWED_EXTS.has(ext)) {
+          return {
+            ok: false,
+            error: `Unsupported file type (${ext || "unknown"}). Allowed: PDF, Slides, Docs, TXT, MD, CSV, Excel, Images, Code, ZIP, MP4.`,
+          };
+        }
+        return { ok: true, maxFileBytes: MATERIAL_MAX_BYTES };
+      },
+    });
+
+    try {
+      const file = parsed.files[0];
+      if (!file) throw new ValidationError("Please choose a file to upload.");
+      const ext = path.extname(file.originalName || "").toLowerCase();
+      const title = String(parsed.fields.title || "").trim() || path.basename(file.originalName, ext) || "Study Material";
+      const format = inferMaterialFormat(ext, parsed.fields.type);
+      const content = String(parsed.fields.content || parsed.fields.description || "").trim() || null;
+
+      const { pathwayId, name } = await ensureBatchPathwayId(req.params.batchId);
+      const moduleId = await ensurePathwayModule(pathwayId, name);
+      const lessonId = `les_${crypto.randomBytes(6).toString("hex")}`;
+
+      let storage = getFileStorageProvider();
+      const storedBase = buildStoredFileName(title, file.originalName);
+      let folderId: string;
+      let uploaded: Awaited<ReturnType<typeof storage.uploadFile>>;
+      try {
+        folderId = await storage.ensureFolder(["study-materials", req.params.batchId]);
+        uploaded = await storage.uploadFile({
+          folderId,
+          fileName: storedBase,
+          mimeType: file.mimeType || "application/octet-stream",
+          sizeBytes: file.sizeBytes,
+          stream: fs.createReadStream(file.tempPath),
+        });
+      } catch (err: any) {
+        if (storage.mode === "gdrive" && !isStorageStrict() && /OAuth|401|Drive|token/i.test(String(err?.message || ""))) {
+          storage = getStorageProviderForRecord("local");
+          folderId = await storage.ensureFolder(["study-materials", req.params.batchId]);
+          uploaded = await storage.uploadFile({
+            folderId,
+            fileName: storedBase,
+            mimeType: file.mimeType || "application/octet-stream",
+            sizeBytes: file.sizeBytes,
+            stream: fs.createReadStream(file.tempPath),
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const resources = [
+        {
+          title,
+          url: `/api/v2/materials/${lessonId}/file`,
+          type: format,
+          provider: storage.mode,
+          fileId: uploaded.fileId,
+          storedName: uploaded.storedName,
+          originalName: file.originalName,
+          mime: file.mimeType || "application/octet-stream",
+          size: uploaded.sizeBytes || file.sizeBytes,
+        },
+      ];
+
+      await pool.query(
+        `INSERT INTO public.lessons
+           (id, title, slug, description, content, video_url, video_provider, video_status, status, is_active, lesson_resources)
+         VALUES ($1, $2, $3, $4, $5, NULL, 'YOUTUBE', 'NONE', 'PUBLISHED', true, $6::jsonb)`,
+        [lessonId, title, slugify(title), content, content || title, JSON.stringify(resources)]
+      );
+      await attachLessonToModule(moduleId, lessonId);
+
+      res.status(201).json({
+        material: {
+          id: lessonId,
+          title,
+          type: format,
+          description: content,
+          content: content || title,
+          resources: resources.map(({ fileId: _f, provider: _p, ...pub }) => pub),
+          createdAt: new Date().toISOString(),
+        },
+      });
+    } finally {
+      cleanupTempFiles(parsed.files);
+    }
   })
 );
 
