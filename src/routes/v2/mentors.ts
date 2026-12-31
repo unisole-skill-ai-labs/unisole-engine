@@ -4,9 +4,106 @@ import { pool } from "../../db";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
+import {
+  generateTemporaryPassword,
+  hashPassword,
+  logAuthAudit,
+} from "../../services/password.service";
 import { ADMIN_ROLES, STAFF_ROLES, isAdminUser } from "./authz";
 
 export const v2MentorsRouter: Router = Router();
+
+async function generateUniqueMentorUsername(
+  name: string,
+  email: string | null,
+  excludeUserId: string
+): Promise<string> {
+  const rawBase = (email ? email.split("@")[0] : name)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, ".")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 20);
+  const base = rawBase.length >= 3 ? rawBase : `mentor.${crypto.randomBytes(2).toString("hex")}`;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate =
+      attempt === 0
+        ? base
+        : `${base.slice(0, 18)}${crypto.randomInt(10, 9999)}`;
+    const exists = await pool.query(
+      `SELECT 1 FROM public.users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1`,
+      [candidate.toLowerCase(), excludeUserId]
+    );
+    if (!exists.rows[0]) return candidate;
+  }
+  return `mnt_${crypto.randomBytes(4).toString("hex")}`;
+}
+
+async function issueMentorCredentials(
+  mentorId: string,
+  actorUserId: string | null,
+  ip?: string | null
+) {
+  const userRes = await pool.query<{
+    id: string;
+    name: string | null;
+    email: string | null;
+    phone: string;
+    username: string | null;
+    has_password: boolean;
+  }>(
+    `SELECT u.id, u.name, u.email, u.phone, u.username, (u.password IS NOT NULL) AS has_password
+     FROM public.users u
+     LEFT JOIN public.mentors m ON m.user_id = u.id
+     WHERE u.id = $1 AND (u.role = 'MENTOR' OR m.id IS NOT NULL)
+     LIMIT 1`,
+    [mentorId]
+  );
+  const user = userRes.rows[0];
+  if (!user) {
+    throw new NotFoundError("Mentor not found.");
+  }
+
+  const isReset = Boolean(user.has_password);
+  const username =
+    user.username && user.username.trim().length > 0
+      ? user.username.trim()
+      : await generateUniqueMentorUsername(user.name || "mentor", user.email, user.id);
+
+  const tempPassword = generateTemporaryPassword(10);
+  const passwordHash = await hashPassword(tempPassword);
+
+  await pool.query(
+    `UPDATE public.users
+     SET username = $1,
+         password = $2,
+         must_change_password = true,
+         password_updated_at = NOW(),
+         password_expires_at = NULL,
+         failed_login_count = 0,
+         locked_until = NULL,
+         updated_at = NOW()
+     WHERE id = $3`,
+    [username, passwordHash, user.id]
+  );
+
+  await logAuthAudit({
+    actorUserId,
+    targetUserId: user.id,
+    action: isReset ? "ADMIN_RESET_MENTOR_PASSWORD" : "ADMIN_GENERATE_MENTOR_CREDENTIALS",
+    ip: ip || null,
+  });
+
+  return {
+    username,
+    email: user.email || null,
+    phone: user.phone && !user.phone.startsWith("mnt_") ? user.phone : null,
+    tempPassword,
+    mustChangePassword: true,
+    isReset,
+  };
+}
 
 // All mentor management routes require staff/admin privileges
 v2MentorsRouter.use(requireRole([...STAFF_ROLES]));
@@ -44,6 +141,9 @@ v2MentorsRouter.get(
         COALESCE(u.name, 'Mentor') AS name,
         u.email,
         u.phone,
+        u.username,
+        (u.password IS NOT NULL) AS "hasLogin",
+        COALESCE(u.must_change_password, false) AS "mustChangePassword",
         COALESCE(dm.specialization, 'General Mentorship') AS specialization,
         CASE WHEN COALESCE(dm.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
         rs.student_rating AS "studentRating",
@@ -111,12 +211,20 @@ v2MentorsRouter.post(
       throw err;
     }
 
+    const generateCredentials = Boolean(req.body?.generateCredentials);
+    const credentials = generateCredentials
+      ? await issueMentorCredentials(userId, req.user?.id || null, req.ip || null)
+      : null;
+
     res.status(201).json({
       mentor: {
         id: userId,
         name,
         email: email || null,
         phone: safePhone,
+        username: credentials?.username || null,
+        hasLogin: Boolean(credentials),
+        mustChangePassword: Boolean(credentials?.mustChangePassword),
         specialization,
         status: "active",
         studentRating: null,
@@ -125,6 +233,30 @@ v2MentorsRouter.post(
         attendanceRate: null,
         joinedAt: new Date().toISOString(),
         batchCount: 0,
+      },
+      ...(credentials ? { credentials } : {}),
+    });
+  })
+);
+
+// POST /api/v2/mentors/:mentorId/credentials — Generate or reset mentor login credentials (Admin only)
+v2MentorsRouter.post(
+  "/:mentorId/credentials",
+  blockDuringImpersonation("Generate mentor credentials"),
+  requireRole([...ADMIN_ROLES]),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const credentials = await issueMentorCredentials(
+      req.params.mentorId,
+      req.user?.id || null,
+      req.ip || null
+    );
+    res.json({
+      credentials,
+      mentor: {
+        id: req.params.mentorId,
+        username: credentials.username,
+        hasLogin: true,
+        mustChangePassword: true,
       },
     });
   })
@@ -144,6 +276,9 @@ v2MentorsRouter.get(
          COALESCE(u.name, 'Mentor') AS name,
          u.email,
          u.phone,
+         u.username,
+         (u.password IS NOT NULL) AS "hasLogin",
+         COALESCE(u.must_change_password, false) AS "mustChangePassword",
          COALESCE(dm.specialization, 'General Mentorship') AS specialization,
          CASE WHEN COALESCE(dm.is_active, true) AND u.is_active THEN 'active' ELSE 'inactive' END AS status,
          u.created_at AS "joinedAt"
