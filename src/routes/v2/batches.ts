@@ -26,6 +26,15 @@ v2BatchesRouter.get(
   })
 );
 
+// GET /api/v2/batches/topics — Distinct active internship field/topic titles across all branches
+v2BatchesRouter.get(
+  "/topics",
+  asyncHandler(async (_req: CustomRequest, res: Response) => {
+    const result = await batchesService.listInternshipTopics();
+    res.json({ topics: result.topics });
+  })
+);
+
 // POST /api/v2/batches
 v2BatchesRouter.post(
   "/",
@@ -69,18 +78,24 @@ v2BatchesRouter.delete(
   })
 );
 
-// GET /api/v2/batches/:batchId/unassigned-students — Admin only (annotated with existing batch names)
+// GET /api/v2/batches/:batchId/unassigned-students — Admin only; filter paid students by college, program, field/topic (annotated with existing batch names)
 v2BatchesRouter.get(
   "/:batchId/unassigned-students",
   requireRole([...ADMIN_ROLES]),
   asyncHandler(async (req: CustomRequest, res: Response) => {
+    const fieldOrPathway =
+      typeof req.query.field === "string"
+        ? req.query.field
+        : typeof req.query.pathwayId === "string"
+          ? req.query.pathwayId
+          : undefined;
     const result = await batchesService.listUnassignedStudents({
       batchId: req.params.batchId,
       search: typeof req.query.search === "string" ? req.query.search : undefined,
       college: typeof req.query.college === "string" ? req.query.college : undefined,
       program: typeof req.query.program === "string" ? req.query.program : undefined,
-      pathwayId: typeof req.query.pathwayId === "string" ? req.query.pathwayId : undefined,
-      includeUnpaid: req.query.includeUnpaid === "true",
+      pathwayId: fieldOrPathway,
+      includeUnpaid: false,
     });
 
     const userIds = result.students.map((s) => s.userId);
@@ -242,6 +257,15 @@ v2BatchesRouter.post(
         logbookHours: 0,
       },
     });
+  })
+);
+
+// GET /api/v2/batches/topics — Distinct active internship field/topic titles across all branches
+v2BatchesRouter.get(
+  "/topics",
+  asyncHandler(async (_req: CustomRequest, res: Response) => {
+    const result = await batchesService.listInternshipTopics();
+    res.json({ topics: result.topics });
   })
 );
 

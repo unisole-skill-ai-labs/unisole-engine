@@ -531,6 +531,42 @@ export const batchesService = {
     const includeUnpaid = Boolean(filters.includeUnpaid);
     const limit = Math.min(Math.max(Number(filters.limit) || 200, 1), 500);
 
+    const queryParams: any[] = [batchId, pathwayId, program, search, limit, includeUnpaid];
+    let collegeClause = "";
+    if (college) {
+      const tokens = college
+        .split(/[\s,.-]+/)
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      const tokenClauses: string[] = [];
+      const collegeTextExpr = `COALESCE(ir.college_name, c.name, '') || ' ' || COALESCE(c.short_name, '')`;
+
+      for (const tok of tokens) {
+        if (tok === "gdc" || tok === "gpgc") {
+          tokenClauses.push(
+            `(${collegeTextExpr} ILIKE '%gdc%' OR ${collegeTextExpr} ILIKE '%gpgc%' OR ${collegeTextExpr} ILIKE '%government%' OR ${collegeTextExpr} ILIKE '%govt%')`
+          );
+        } else if (tok === "gc") {
+          tokenClauses.push(
+            `(${collegeTextExpr} ILIKE '%gc%' OR ${collegeTextExpr} ILIKE '%government%' OR ${collegeTextExpr} ILIKE '%govt%')`
+          );
+        } else if (tok === "govt" || tok === "government") {
+          tokenClauses.push(
+            `(${collegeTextExpr} ILIKE '%govt%' OR ${collegeTextExpr} ILIKE '%government%')`
+          );
+        } else {
+          queryParams.push(`%${tok}%`);
+          const pIdx = queryParams.length;
+          tokenClauses.push(`${collegeTextExpr} ILIKE $${pIdx}::text`);
+        }
+      }
+
+      queryParams.push(college);
+      const exactIdx = queryParams.length;
+      const tokenCombined = tokenClauses.length > 0 ? tokenClauses.join(" AND ") : "true";
+      collegeClause = `AND (COALESCE(ir.college_id, u.college_id) = $${exactIdx}::varchar OR (${tokenCombined}))`;
+    }
+
     const res = await pool.query<UnassignedStudentCandidate>(
       `SELECT DISTINCT ON (u.id)
          u.id AS "userId",
@@ -569,7 +605,7 @@ export const batchesService = {
            WHERE bm.batch_id = $1::varchar AND bm.user_id = u.id
          ))
          AND (
-           $7::boolean = true
+           $6::boolean = true
            OR EXISTS (
              SELECT 1
              FROM public.enrollments e
@@ -599,31 +635,40 @@ export const batchesService = {
          )
          AND ($2::varchar IS NULL OR
            COALESCE(ir.selected_pathway_id, ep.pathway_id) = $2::varchar OR
-           COALESCE(ir.selected_pathway_title, ep.pathway_title) = $2::varchar
+           COALESCE(ir.selected_pathway_title, ep.pathway_title, '') ILIKE '%' || $2::varchar || '%'
          )
+         ${collegeClause}
          AND ($3::varchar IS NULL OR
-           COALESCE(ir.college_id, u.college_id) = $3::varchar OR
-           COALESCE(ir.college_name, c.name, '') ILIKE '%' || $3::varchar || '%' OR
-           COALESCE(c.short_name, '') ILIKE '%' || $3::varchar || '%'
+           COALESCE(ir.program_name, 'NEP Internship') ILIKE '%' || $3::varchar || '%'
          )
-         AND ($4::varchar IS NULL OR
-           COALESCE(ir.program_name, 'NEP Internship') ILIKE '%' || $4::varchar || '%'
-         )
-         AND ($5::text IS NULL OR
-           u.name ILIKE $5::text OR
-           u.phone ILIKE $5::text OR
-           u.email ILIKE $5::text OR
-           COALESCE(ir.college_name, c.name, '') ILIKE $5::text OR
-           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $5::text
+         AND ($4::text IS NULL OR
+           u.name ILIKE $4::text OR
+           u.phone ILIKE $4::text OR
+           u.email ILIKE $4::text OR
+           COALESCE(ir.college_name, c.name, '') ILIKE $4::text OR
+           COALESCE(ir.university_roll_number, u.university_roll_number, '') ILIKE $4::text
          )
        ORDER BY u.id, u.name ASC NULLS LAST
-       LIMIT $6`,
-      [batchId, pathwayId, college, program, search, limit, includeUnpaid]
+       LIMIT $5`,
+      queryParams
     );
 
     const sorted = [...res.rows].sort((a, b) =>
       String(a.name || "").localeCompare(String(b.name || ""))
     );
     return { students: sorted };
+  },
+
+  async listInternshipTopics(): Promise<{ topics: string[] }> {
+    const res = await pool.query<{ title: string }>(
+      `SELECT DISTINCT title
+       FROM public.pathways
+       WHERE slug LIKE 'internship-%'
+         AND COALESCE(is_active, true) = true
+         AND title IS NOT NULL
+         AND TRIM(title) <> ''
+       ORDER BY title ASC`
+    );
+    return { topics: res.rows.map((r) => r.title) };
   },
 };
