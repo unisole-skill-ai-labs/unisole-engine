@@ -19,6 +19,91 @@ v2Router.get("/health", (_req, res) => {
 
 v2Router.use(authMiddleware);
 
+// GET /api/v2/admin/overview — Single lightweight KPI + review-queue endpoint (eliminates N+1 batch hydration)
+v2Router.get(
+  "/admin/overview",
+  asyncHandler(async (req: CustomRequest, res) => {
+    if (!isAdminUser(req.user)) {
+      throw new ForbiddenError("Admin access required.");
+    }
+
+    const [statsRes, pendingLogsRes, pendingSubsRes] = await Promise.all([
+      pool.query<{
+        activeMentors: number;
+        totalMentors: number;
+        activeBatches: number;
+        totalBatches: number;
+        totalStudents: number;
+        telegramVerified: number;
+        pendingLogsCount: number;
+        pendingSubsCount: number;
+      }>(`
+        SELECT
+          (SELECT COUNT(*)::int FROM public.users WHERE role::text = 'MENTOR' AND is_active = true) AS "activeMentors",
+          (SELECT COUNT(*)::int FROM public.users WHERE role::text = 'MENTOR') AS "totalMentors",
+          (SELECT COUNT(*)::int FROM public.internship_batches WHERE status = 'ACTIVE') AS "activeBatches",
+          (SELECT COUNT(*)::int FROM public.internship_batches WHERE status != 'ARCHIVED') AS "totalBatches",
+          (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id WHERE ib.status != 'ARCHIVED') AS "totalStudents",
+          (SELECT COUNT(DISTINCT ibm.user_id)::int FROM public.internship_batch_members ibm JOIN public.internship_batches ib ON ib.id = ibm.batch_id JOIN public.users u ON u.id = ibm.user_id WHERE ib.status != 'ARCHIVED' AND u.telegram_chat_id IS NOT NULL) AS "telegramVerified",
+          (SELECT COUNT(*)::int FROM public.internship_logbook_entries WHERE status = 'SUBMITTED') AS "pendingLogsCount",
+          (SELECT COUNT(*)::int FROM public.lesson_assignment_submissions WHERE review_status = 'PENDING') AS "pendingSubsCount"
+      `),
+      pool.query(`
+        SELECT
+          e.id,
+          e.batch_id AS "batchId",
+          e.user_id AS "studentId",
+          u.name AS "studentName",
+          e.title,
+          e.hours_completed::float AS hours,
+          e.entry_date::text AS date
+        FROM public.internship_logbook_entries e
+        LEFT JOIN public.users u ON u.id = e.user_id
+        WHERE e.status = 'SUBMITTED'
+        ORDER BY e.created_at DESC
+        LIMIT 5
+      `),
+      pool.query(`
+        SELECT
+          s.id,
+          s.assignment_id AS "assignmentId",
+          s.student_id AS "studentId",
+          u.name AS "studentName",
+          ib.id AS "batchId",
+          s.created_at::text AS "submittedAt"
+        FROM public.lesson_assignment_submissions s
+        LEFT JOIN public.users u ON u.id = s.student_id
+        LEFT JOIN LATERAL (
+          SELECT ibm.batch_id AS id
+          FROM public.internship_batch_members ibm
+          WHERE ibm.user_id = s.student_id
+          ORDER BY ibm.assigned_at DESC
+          LIMIT 1
+        ) ib ON true
+        WHERE s.review_status = 'PENDING'
+        ORDER BY s.created_at DESC
+        LIMIT 5
+      `),
+    ]);
+
+    const s = statsRes.rows[0];
+    res.json({
+      stats: {
+        activeMentors: s?.activeMentors || 0,
+        totalMentors: s?.totalMentors || 0,
+        activeBatches: s?.activeBatches || 0,
+        totalBatches: s?.totalBatches || 0,
+        totalStudents: s?.totalStudents || 0,
+        telegramVerified: s?.telegramVerified || 0,
+        pendingLogsCount: s?.pendingLogsCount || 0,
+        pendingSubsCount: s?.pendingSubsCount || 0,
+      },
+      pendingLogs: pendingLogsRes.rows,
+      pendingSubmissions: pendingSubsRes.rows,
+    });
+  })
+);
+
 // GET /api/v2/materials/:materialId/file — Stream uploaded study material to authorized admin/mentor/enrolled student
 v2Router.get(
   "/materials/:materialId/file",
