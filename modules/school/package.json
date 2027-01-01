@@ -31,7 +31,7 @@
     "test:sql-safety": "node scripts/test_sql_schema_safety.js"
   },
   "dependencies": {
-    "@google/genai": "^2.32.0",
+    "@google/genai": "^3.7.0",
     "cors": "^2.8.5",
     "docx": "^9.14.0",
     "dotenv": "^16.4.5",
