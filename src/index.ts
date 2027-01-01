@@ -80,6 +80,7 @@ app.use(cors({ origin: corsOriginOption, maxAge: 86400 }));
 app.use(compression({ threshold: 1024 }));
 app.use(
   express.json({
+    limit: "15mb",
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
     },
