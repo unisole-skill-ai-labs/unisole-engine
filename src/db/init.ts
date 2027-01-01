@@ -1952,6 +1952,81 @@ export async function initializeDatabase() {
       console.warn("[DB-INIT] Warning ensuring form_responses index:", formsIdxErr);
     }
 
+    // 18c. Lightweight Team Tasks v2 tables (members, audio, tasks, subtasks, updates)
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS "public"."team_task_v2_members" (
+          "id" varchar(64) PRIMARY KEY,
+          "name" varchar(120) NOT NULL,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "uq_ttv2_members_name_ci"
+          ON "public"."team_task_v2_members" (LOWER("name"));
+
+        CREATE TABLE IF NOT EXISTS "public"."team_task_v2_audio" (
+          "id" varchar(64) PRIMARY KEY,
+          "storage_provider" varchar(32) NOT NULL DEFAULT 'local',
+          "storage_key" text NOT NULL,
+          "mime_type" varchar(100) NOT NULL DEFAULT 'audio/webm',
+          "duration_sec" integer NOT NULL DEFAULT 0,
+          "size_bytes" integer NOT NULL DEFAULT 0,
+          "transcript" text,
+          "transcript_status" varchar(24) NOT NULL DEFAULT 'none',
+          "transcribed_at" timestamp with time zone,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS "public"."team_task_v2_tasks" (
+          "id" varchar(64) PRIMARY KEY,
+          "title" text NOT NULL,
+          "note" text,
+          "assignee_id" varchar(64) REFERENCES "public"."team_task_v2_members"("id") ON DELETE SET NULL,
+          "created_by_id" varchar(64) NOT NULL REFERENCES "public"."team_task_v2_members"("id") ON DELETE RESTRICT,
+          "bucket" varchar(24) NOT NULL DEFAULT 'inbox',
+          "is_done" boolean NOT NULL DEFAULT false,
+          "sort_order" integer NOT NULL DEFAULT 0,
+          "due_date" date,
+          "audio_id" varchar(64) REFERENCES "public"."team_task_v2_audio"("id") ON DELETE SET NULL,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "completed_at" timestamp with time zone
+        );
+        CREATE INDEX IF NOT EXISTS "idx_ttv2_tasks_bucket_assignee_order"
+          ON "public"."team_task_v2_tasks" ("bucket", "assignee_id", "sort_order" ASC);
+        CREATE INDEX IF NOT EXISTS "idx_ttv2_tasks_created_at"
+          ON "public"."team_task_v2_tasks" ("created_at" DESC);
+
+        CREATE TABLE IF NOT EXISTS "public"."team_task_v2_subtasks" (
+          "id" varchar(64) PRIMARY KEY,
+          "task_id" varchar(64) NOT NULL REFERENCES "public"."team_task_v2_tasks"("id") ON DELETE CASCADE,
+          "title" text NOT NULL,
+          "is_done" boolean NOT NULL DEFAULT false,
+          "sort_order" integer NOT NULL DEFAULT 0,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "completed_at" timestamp with time zone
+        );
+        CREATE INDEX IF NOT EXISTS "idx_ttv2_subtasks_task_order"
+          ON "public"."team_task_v2_subtasks" ("task_id", "sort_order" ASC);
+
+        CREATE TABLE IF NOT EXISTS "public"."team_task_v2_updates" (
+          "id" varchar(64) PRIMARY KEY,
+          "task_id" varchar(64) NOT NULL REFERENCES "public"."team_task_v2_tasks"("id") ON DELETE CASCADE,
+          "author_id" varchar(64) NOT NULL REFERENCES "public"."team_task_v2_members"("id") ON DELETE RESTRICT,
+          "text" text,
+          "audio_id" varchar(64) REFERENCES "public"."team_task_v2_audio"("id") ON DELETE SET NULL,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_ttv2_updates_task_created"
+          ON "public"."team_task_v2_updates" ("task_id", "created_at" ASC);
+      `);
+      console.log("[DB-INIT] ✅ Team Tasks v2 tables verified.");
+    } catch (ttErr) {
+      console.warn("[DB-INIT] Warning initializing Team Tasks v2 tables:", ttErr);
+    }
+
     // 19. Seed LMS Demo Data (categories, demo user Aarav Sharma, progress, submissions)
     // Strictly skipped in production to ensure mock data never pollutes live environments
     if (!isProd) {
