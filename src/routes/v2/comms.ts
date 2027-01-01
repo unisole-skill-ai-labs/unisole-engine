@@ -216,6 +216,70 @@ v2CommsRouter.post(
   })
 );
 
+// POST /api/v2/batches/:batchId/inbox/students/:studentId/send-telegram-link — Send one-time Telegram deep-link inside Mentor Chat
+v2CommsRouter.post(
+  "/inbox/students/:studentId/send-telegram-link",
+  blockDuringImpersonation("Send Telegram verification link"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId, studentId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await assertStudentInBatch(studentId, batchId);
+
+    const uRes = await pool.query<{ id: string; name: string }>(
+      `SELECT id, name FROM public.users WHERE id = $1 LIMIT 1`,
+      [studentId]
+    );
+    const student = uRes.rows[0];
+    if (!student) {
+      throw new ValidationError("Student not found.");
+    }
+
+    const botUsername = String(process.env.TELEGRAM_BOT_USERNAME || "UnisoleCampusBot")
+      .trim()
+      .replace(/^@/, "");
+    const token = `tg_${crypto.randomBytes(8).toString("hex")}`; // 19 chars (< 64 Telegram limit)
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const telegramUrl = `https://t.me/${botUsername}?start=${token}`;
+    const text = `Hi ${student.name}, to link your Telegram and get class alerts, click on this link:\n${telegramUrl}\n(Valid for 15 minutes — works even if your Telegram number is different.)`;
+
+    await pool.query(
+      `UPDATE public.users
+       SET metadata = jsonb_set(
+             COALESCE(metadata, '{}'::jsonb),
+             '{telegramLinkToken}',
+             $2::jsonb,
+             true
+           ),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [studentId, JSON.stringify({ hash, expiresAt })]
+    );
+
+    const id = `msg_${crypto.randomBytes(8).toString("hex")}`;
+    const ins = await pool.query(
+      `INSERT INTO public.batch_messages
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at)
+       VALUES ($1, $2, $3, $4, 'MENTOR', 'MENTOR', $5, NOW())
+       RETURNING id, batch_id AS "batchId", student_id AS "studentId",
+                 sender_role AS "senderRole", channel, text, attachment_label AS "attachmentLabel",
+                 created_at AS "sentAt", delivered_at AS "deliveredAt", read_at AS "readAt",
+                 'delivered' AS status`,
+      [id, batchId, studentId, req.user!.id, text]
+    );
+
+    res.status(201).json({
+      ok: true,
+      telegramUrl,
+      expiresAt,
+      message: {
+        ...ins.rows[0],
+        senderName: req.user!.name || "Mentor",
+      },
+    });
+  })
+);
+
 // GET /api/v2/batches/:batchId/broadcasts — Scoped to this batch (+ global notices where batch_id IS NULL)
 v2CommsRouter.get(
   "/broadcasts",

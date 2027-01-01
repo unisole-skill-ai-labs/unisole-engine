@@ -527,3 +527,91 @@ v2AdminTelegramRouter.post(
     res.json({ ok: !tgRes.error, message: upd.rows[0] });
   })
 );
+
+// POST /api/v2/admin/telegram/students/:studentId/send-link — Send one-time Telegram deep-link inside Mentor Chat on Mentor's behalf (zero read receipts touched)
+v2AdminTelegramRouter.post(
+  "/students/:studentId/send-link",
+  blockDuringImpersonation("Send Telegram verification link"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const studentId = String(req.params.studentId || "").trim();
+    const uRes = await pool.query<{ id: string; name: string }>(
+      `SELECT id, name FROM public.users WHERE id = $1 LIMIT 1`,
+      [studentId]
+    );
+    const student = uRes.rows[0];
+    if (!student) {
+      throw new NotFoundError("Student not found.");
+    }
+
+    const bRes = await pool.query<{ batch_id: string; mentor_id: string | null; mentor_name: string | null }>(
+      `SELECT ibm.batch_id, ib.mentor_id, m.name AS mentor_name
+       FROM public.internship_batch_members ibm
+       JOIN public.internship_batches ib ON ib.id = ibm.batch_id
+       LEFT JOIN public.users m ON m.id = ib.mentor_id
+       WHERE ibm.user_id = $1
+       ORDER BY ibm.assigned_at DESC
+       LIMIT 1`,
+      [studentId]
+    );
+    const batch = bRes.rows[0];
+    if (!batch?.batch_id) {
+      throw new ValidationError("Student is not assigned to any batch.");
+    }
+
+    const token = `tg_${crypto.randomBytes(8).toString("hex")}`; // 19 chars (< 64 Telegram limit)
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const telegramUrl = `https://t.me/${BOT_USERNAME}?start=${token}`;
+    const text = `Hi ${student.name}, to link your Telegram and get class alerts, click on this link:\n${telegramUrl}\n(Valid for 15 minutes — works even if your Telegram number is different.)`;
+
+    await pool.query(
+      `UPDATE public.users
+       SET metadata = jsonb_set(
+             COALESCE(metadata, '{}'::jsonb),
+             '{telegramLinkToken}',
+             $2::jsonb,
+             true
+           ),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [studentId, JSON.stringify({ hash, expiresAt })]
+    );
+
+    const msgId = `tgm_link_${crypto.randomBytes(6).toString("hex")}`;
+    const senderUserId = batch.mentor_id || req.user!.id;
+    const ins = await pool.query(
+      `INSERT INTO public.batch_messages
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at)
+       VALUES ($1, $2, $3, $4, 'MENTOR', 'MENTOR', $5, NOW())
+       RETURNING
+         id,
+         batch_id AS "batchId",
+         student_id AS "studentId",
+         sender_user_id AS "senderUserId",
+         UPPER(sender_role) AS "senderRole",
+         UPPER(channel) AS channel,
+         text,
+         created_at AS "sentAt",
+         delivered_at AS "deliveredAt",
+         read_at AS "readAt",
+         telegram_message_id::int AS "telegramMessageId",
+         delivery_error AS "deliveryError",
+         'delivered' AS status`,
+      [msgId, batch.batch_id, studentId, senderUserId, text]
+    );
+
+    const row = ins.rows[0];
+    res.status(201).json({
+      ok: true,
+      telegramUrl,
+      expiresAt,
+      message: {
+        ...row,
+        senderName: `${batch.mentor_name || "Mentor"} (via Admin)`,
+        sentAt: row.sentAt instanceof Date ? row.sentAt.toISOString() : String(row.sentAt || ""),
+        deliveredAt: row.deliveredAt instanceof Date ? row.deliveredAt.toISOString() : (row.deliveredAt || null),
+        readAt: null,
+      },
+    });
+  })
+);
