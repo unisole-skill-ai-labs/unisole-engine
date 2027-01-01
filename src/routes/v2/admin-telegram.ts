@@ -616,3 +616,26 @@ v2AdminTelegramRouter.post(
     });
   })
 );
+
+// DELETE /api/v2/admin/telegram/messages/:messageId — Admin-only: delete a mentor-sent message
+v2AdminTelegramRouter.delete(
+  "/messages/:messageId",
+  blockDuringImpersonation("Delete mentor message"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const messageId = String(req.params.messageId || "").trim();
+    const existingRes = await pool.query<{ id: string; sender_role: string }>(
+      `SELECT id, sender_role FROM public.batch_messages WHERE id = $1 LIMIT 1`,
+      [messageId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Message not found.");
+    }
+    if (String(existing.sender_role || "").toUpperCase() !== "MENTOR") {
+      throw new ValidationError("Only mentor messages can be deleted.");
+    }
+
+    await pool.query(`DELETE FROM public.batch_messages WHERE id = $1`, [messageId]);
+    res.json({ ok: true, deletedId: messageId });
+  })
+);
