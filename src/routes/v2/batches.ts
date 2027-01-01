@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { Router, Response } from "express";
 import { pool } from "../../db";
-import { ValidationError } from "../../errors";
+import { ConflictError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation, requireRole } from "../../middleware/auth";
 import { batchesService } from "../../services/batches.service";
@@ -256,6 +256,7 @@ v2BatchesRouter.get(
       {
         telegramVerified: boolean;
         telegramHandle: string | null;
+        isTestLearner: boolean;
         logbookHours: number;
         attendanceRate: number | null;
         assignmentScoreAvg: number | null;
@@ -271,8 +272,9 @@ v2BatchesRouter.get(
             college_name: string | null;
             telegram_chat_id: string | null;
             telegram_username: string | null;
+            metadata: any;
           }>(
-            `SELECT id, college_name, telegram_chat_id::text, telegram_username
+            `SELECT id, college_name, telegram_chat_id::text, telegram_username, metadata
              FROM public.users
              WHERE id = ANY($1::varchar[])`,
             [userIds]
@@ -283,8 +285,9 @@ v2BatchesRouter.get(
               college_name: string | null;
               telegram_chat_id: string | null;
               telegram_username: string | null;
+              metadata: any;
             }>(
-              `SELECT id, college_name, NULL::text AS telegram_chat_id, NULL::text AS telegram_username
+              `SELECT id, college_name, NULL::text AS telegram_chat_id, NULL::text AS telegram_username, metadata
                FROM public.users
                WHERE id = ANY($1::varchar[])`,
               [userIds]
@@ -327,6 +330,7 @@ v2BatchesRouter.get(
         extraMap.set(r.id, {
           telegramVerified: Boolean(r.telegram_chat_id),
           telegramHandle: r.telegram_username ? `@${r.telegram_username.replace(/^@/, "")}` : null,
+          isTestLearner: Boolean(r.metadata?.isTestLearner),
           logbookHours: hoursByUser.get(r.id) || 0,
           attendanceRate: attByUser.has(r.id) ? attByUser.get(r.id)! : null,
           assignmentScoreAvg: scoreByUser.has(r.id) ? scoreByUser.get(r.id)! : null,
@@ -344,6 +348,7 @@ v2BatchesRouter.get(
           collegeName: m.collegeName || extra?.userCollegeName || batch.collegeName || null,
           telegramVerified: extra?.telegramVerified ?? false,
           telegramHandle: extra?.telegramHandle ?? null,
+          isTestLearner: extra?.isTestLearner ?? false,
           logbookHours: extra?.logbookHours ?? 0,
           attendanceRate: extra?.attendanceRate ?? null,
           assignmentScoreAvg: extra?.assignmentScoreAvg ?? null,
@@ -444,5 +449,90 @@ v2BatchesRouter.delete(
       req.params.studentUserId
     );
     res.json(result);
+  })
+);
+
+// POST /api/v2/batches/:batchId/test-learner — Admin-only: create or reuse a flagged Test Learner in this batch
+v2BatchesRouter.post(
+  "/:batchId/test-learner",
+  blockDuringImpersonation("Add test learner"),
+  requireRole([...ADMIN_ROLES]),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batchId = String(req.params.batchId || "").trim();
+    const rawName = String(req.body?.name || "Test Learner").trim() || "Test Learner";
+    const rawPhone = String(req.body?.phone || "").trim();
+    const rawEmail = req.body?.email ? String(req.body.email).trim().toLowerCase() : null;
+    const digits = rawPhone.replace(/\D/g, "");
+    const tail = digits.length > 10 ? digits.slice(-10) : digits;
+
+    if (!/^\d{10}$/.test(tail)) {
+      throw new ValidationError("Enter a valid 10-digit mobile number for testing.");
+    }
+
+    // Check if phone already belongs to a real user or an existing test learner
+    const existingRes = await pool.query<{
+      id: string;
+      name: string;
+      phone: string | null;
+      email: string | null;
+      metadata: any;
+    }>(
+      `SELECT id, name, phone, email, metadata
+       FROM public.users
+       WHERE RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '\\D', '', 'g'), 10) = $1
+       LIMIT 1`,
+      [tail]
+    );
+    const existing = existingRes.rows[0];
+    let userId: string;
+    let isReused = false;
+    let finalName = rawName;
+    let finalEmail = rawEmail;
+
+    if (existing) {
+      if (!existing.metadata?.isTestLearner) {
+        throw new ConflictError(
+          `This phone number belongs to an existing account (${existing.name}). Use a dedicated testing number.`
+        );
+      }
+      userId = existing.id;
+      finalName = existing.name;
+      finalEmail = existing.email;
+      isReused = true;
+    } else {
+      userId = `usr_test_${crypto.randomBytes(6).toString("hex")}`;
+      const formattedPhone = `+91${tail}`;
+      const rollNumber = `TEST-${tail.slice(-4)}`;
+      const metadata = {
+        isTestLearner: true,
+        universityRollNumber: rollNumber,
+        createdByAdminId: req.user!.id,
+        createdAt: new Date().toISOString(),
+      };
+      await pool.query(
+        `INSERT INTO public.users
+           (id, name, phone, email, role, college_name, is_active, metadata, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'STUDENT', 'Internal QA / Test', true, $5::jsonb, NOW(), NOW())`,
+        [userId, rawName, formattedPhone, rawEmail, JSON.stringify(metadata)]
+      );
+    }
+
+    await batchesService.assignStudents(batchId, req.user!.id, [userId]);
+
+    res.status(isReused ? 200 : 201).json({
+      ok: true,
+      isReused,
+      student: {
+        id: userId,
+        name: finalName,
+        phone: `+91${tail}`,
+        email: finalEmail || "",
+        rollNumber: `TEST-${tail.slice(-4)}`,
+        collegeName: "Internal QA / Test",
+        batchId,
+        isTestLearner: true,
+      },
+      loginHint: `Login at /login with phone +91 ${tail} using OTP (or use Masquerade from this batch).`,
+    });
   })
 );
