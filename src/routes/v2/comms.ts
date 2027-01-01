@@ -155,6 +155,9 @@ v2CommsRouter.post(
     if (!admin && channel === "ADMIN") {
       throw new ForbiddenError("Only admins can reply on the admin support channel.");
     }
+    if (admin && channel === "MENTOR") {
+      throw new ForbiddenError("Admins cannot reply in Mentor Chat. Use the Central Messaging System.");
+    }
 
     const text = String(req.body?.text || "").trim();
     const attachmentLabel =
@@ -197,7 +200,11 @@ v2CommsRouter.post(
     await assertStudentInBatch(studentId, batchId);
     const admin = isAdminUser(req.user);
     const requested = normalizeChannel(req.body?.channel);
-    const effectiveChannel = admin ? requested : "MENTOR";
+    // Central principle: Admin must NEVER mark Mentor Chat messages as read.
+    if (admin && requested !== "ADMIN") {
+      throw new ForbiddenError("Admins cannot mark Mentor Chat messages as read.");
+    }
+    const effectiveChannel = admin ? "ADMIN" : "MENTOR";
 
     const params: any[] = [batchId, studentId];
     const chClause = effectiveChannel ? `AND channel = $${params.push(effectiveChannel)}` : "";
