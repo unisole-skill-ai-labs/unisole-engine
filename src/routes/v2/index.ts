@@ -6,8 +6,10 @@ import { CustomRequest, authMiddleware } from "../../middleware/auth";
 import { getStorageProviderForRecord } from "../../services/file-storage.service";
 import { isAdminUser } from "./authz";
 import { v2AdminTelegramRouter } from "./admin-telegram";
+import { v2AnalyticsRouter } from "./analytics";
 import { v2BatchesRouter } from "./batches";
 import { v2CommsRouter } from "./comms";
+import { v2FormsAdminRouter, v2FormsPublicRouter } from "./forms";
 import { v2MentorsRouter } from "./mentors";
 import { v2OperationsRouter } from "./operations";
 import { v2StudentRouter } from "./student";
@@ -17,6 +19,9 @@ export const v2Router: Router = Router();
 v2Router.get("/health", (_req, res) => {
   res.json({ status: "ok", apiVersion: "v2" });
 });
+
+// Public unauthenticated form endpoints (used by /f/:slug)
+v2Router.use("/forms/public", v2FormsPublicRouter);
 
 v2Router.use(authMiddleware);
 
@@ -176,6 +181,8 @@ v2Router.get(
 );
 
 v2Router.use("/admin/telegram", v2AdminTelegramRouter);
+v2Router.use("/analytics", v2AnalyticsRouter);
+v2Router.use("/forms", v2FormsAdminRouter);
 v2Router.use("/mentors", v2MentorsRouter);
 v2Router.use("/batches", v2BatchesRouter);
 v2Router.use("/batches/:batchId", v2OperationsRouter);

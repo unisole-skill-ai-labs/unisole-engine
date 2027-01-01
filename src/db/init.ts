@@ -6,6 +6,7 @@ import path from "path";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { studentSurveySchema } from "../constants/defaultSurvey";
 import { pricingService } from "../services/pricing.service";
+import { ensureAnalyticsPartitions } from "../services/analytics.service";
 import { seedLmsDemoData } from "../scripts/seed-lms-demo";
 import { LEGACY_BACKFILL_UPDATE_SQL } from "./legacy-backfill";
 
@@ -1830,6 +1831,125 @@ export async function initializeDatabase() {
       console.log("[DB-INIT] ✅ Verified unique active enrollment index (uq_active_user_course_enrollment).");
     } catch (idxErr) {
       console.warn("[DB-INIT] ⚠️ Could not create uq_active_user_course_enrollment unique index (likely duplicate active enrollments exist):", idxErr);
+    }
+
+    // 18c. In-House Analytics System (Partitioned events + Sessions + Daily Rollups)
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS "public"."analytics_sessions" (
+          "id" varchar(64) PRIMARY KEY,
+          "user_id" varchar(64) NOT NULL,
+          "actor_user_id" varchar(64),
+          "is_impersonation" boolean NOT NULL DEFAULT false,
+          "user_role" varchar(32) NOT NULL,
+          "batch_id" varchar(64),
+          "device_type" varchar(24),
+          "os" varchar(64),
+          "os_family" varchar(40),
+          "browser" varchar(64),
+          "browser_family" varchar(40),
+          "screen_size" varchar(32),
+          "language" varchar(24),
+          "timezone" varchar(64),
+          "ip" varchar(64),
+          "user_agent" text,
+          "entry_path" varchar(255),
+          "exit_path" varchar(255),
+          "event_count" integer NOT NULL DEFAULT 0,
+          "started_at" timestamp with time zone NOT NULL DEFAULT now(),
+          "last_seen_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_analytics_sessions_user_seen"
+          ON "public"."analytics_sessions" ("user_id", "last_seen_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_sessions_role_seen"
+          ON "public"."analytics_sessions" ("user_role", "last_seen_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_sessions_batch_seen"
+          ON "public"."analytics_sessions" ("batch_id", "last_seen_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_sessions_started"
+          ON "public"."analytics_sessions" ("is_impersonation", "started_at" DESC);
+
+        CREATE TABLE IF NOT EXISTS "public"."analytics_events" (
+          "id" varchar(64) NOT NULL,
+          "session_id" varchar(64) NOT NULL,
+          "user_id" varchar(64) NOT NULL,
+          "actor_user_id" varchar(64),
+          "is_impersonation" boolean NOT NULL DEFAULT false,
+          "user_role" varchar(32) NOT NULL,
+          "batch_id" varchar(64),
+          "event_name" varchar(80) NOT NULL,
+          "event_category" varchar(40) NOT NULL DEFAULT 'engagement',
+          "route_path" varchar(255),
+          "target_label" varchar(120),
+          "entity_type" varchar(40),
+          "entity_id" varchar(80),
+          "metadata" jsonb NOT NULL DEFAULT '{}'::jsonb,
+          "occurred_at" timestamp with time zone NOT NULL DEFAULT now(),
+          PRIMARY KEY ("id", "occurred_at")
+        ) PARTITION BY RANGE ("occurred_at");
+
+        CREATE INDEX IF NOT EXISTS "idx_analytics_events_user_time"
+          ON "public"."analytics_events" ("user_id", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_events_role_name_time"
+          ON "public"."analytics_events" ("user_role", "event_name", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_events_batch_time"
+          ON "public"."analytics_events" ("batch_id", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_analytics_events_session_time"
+          ON "public"."analytics_events" ("session_id", "occurred_at" ASC);
+
+        CREATE TABLE IF NOT EXISTS "public"."analytics_daily_metrics" (
+          "metric_date" date NOT NULL,
+          "user_role" varchar(32) NOT NULL,
+          "batch_id" varchar(64) NOT NULL DEFAULT '__ALL__',
+          "event_name" varchar(80) NOT NULL,
+          "event_category" varchar(40) NOT NULL DEFAULT 'engagement',
+          "total_count" integer NOT NULL DEFAULT 0,
+          "unique_users" integer NOT NULL DEFAULT 0,
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+          PRIMARY KEY ("metric_date", "user_role", "batch_id", "event_name")
+        );
+
+        CREATE TABLE IF NOT EXISTS "public"."analytics_daily_devices" (
+          "metric_date" date NOT NULL,
+          "user_role" varchar(32) NOT NULL,
+          "device_type" varchar(24) NOT NULL,
+          "os_family" varchar(40) NOT NULL,
+          "browser_family" varchar(40) NOT NULL,
+          "session_count" integer NOT NULL DEFAULT 0,
+          "unique_users" integer NOT NULL DEFAULT 0,
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+          PRIMARY KEY ("metric_date", "user_role", "device_type", "os_family", "browser_family")
+        );
+
+        CREATE TABLE IF NOT EXISTS "public"."analytics_daily_user_summary" (
+          "metric_date" date NOT NULL,
+          "user_id" varchar(64) NOT NULL,
+          "user_role" varchar(32) NOT NULL,
+          "batch_id" varchar(64) NOT NULL DEFAULT '__ALL__',
+          "session_count" integer NOT NULL DEFAULT 0,
+          "login_count" integer NOT NULL DEFAULT 0,
+          "page_view_count" integer NOT NULL DEFAULT 0,
+          "click_count" integer NOT NULL DEFAULT 0,
+          "activity_count" integer NOT NULL DEFAULT 0,
+          "last_seen_at" timestamp with time zone,
+          PRIMARY KEY ("metric_date", "user_id", "batch_id")
+        );
+        CREATE INDEX IF NOT EXISTS "idx_analytics_daily_user_date"
+          ON "public"."analytics_daily_user_summary" ("metric_date" DESC, "user_role");
+      `);
+      const createdParts = await ensureAnalyticsPartitions();
+      console.log("[DB-INIT] ✅ In-house analytics tables & partitions ready:", createdParts.join(", "));
+    } catch (analyticsInitErr) {
+      console.warn("[DB-INIT] Warning initializing analytics tables:", analyticsInitErr);
+    }
+
+    // 18b. Fast composite index for Unisole Forms v2 spreadsheet response grid
+    try {
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS "idx_form_responses_form_created"
+          ON "public"."form_responses" ("form_id", "created_at" DESC);
+      `);
+    } catch (formsIdxErr) {
+      console.warn("[DB-INIT] Warning ensuring form_responses index:", formsIdxErr);
     }
 
     // 19. Seed LMS Demo Data (categories, demo user Aarav Sharma, progress, submissions)
