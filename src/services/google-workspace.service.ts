@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { google } from "googleapis";
+import { JWT } from "google-auth-library";
 
 export type ProbeStatus = "OK" | "FAIL" | "NOT_CONFIGURED";
 
@@ -8,7 +8,7 @@ export interface ApiProbeResult {
   id: string;
   name: string;
   status: ProbeStatus;
-  authMode: "OAUTH2" | "SERVICE_ACCOUNT_DWD" | "NONE";
+  authMode: "SERVICE_ACCOUNT_DWD" | "NONE";
   httpStatus?: number;
   latencyMs: number;
   summary: string;
@@ -22,14 +22,13 @@ export interface EnvVarStatus {
   name: string;
   set: boolean;
   preview: string;
-  category: "OAUTH2" | "DRIVE" | "WORKSPACE_SA";
+  required: boolean;
   requiredFor: string;
 }
 
 export interface ScopeStatus {
   scope: string;
   label: string;
-  grantedInOAuth: boolean;
   neededFor: string;
 }
 
@@ -40,21 +39,11 @@ export interface AccessMatrixRow {
   reason: string;
 }
 
-export const REQUIRED_WORKSPACE_SCOPES = [
-  {
-    scope: "https://www.googleapis.com/auth/drive.file",
-    label: "Drive (App-created files)",
-    neededFor: "LMS submissions & root Unisole-LMS folder",
-  },
-  {
-    scope: "https://www.googleapis.com/auth/drive.readonly",
-    label: "Drive (Read-only)",
-    neededFor: "Reading Meet recordings & transcripts saved to Drive",
-  },
+export const REQUIRED_WORKSPACE_SCOPES: ScopeStatus[] = [
   {
     scope: "https://www.googleapis.com/auth/admin.directory.user.readonly",
     label: "Admin SDK — Users (Read-only)",
-    neededFor: "Listing all 4-5 Workspace IDs, aliases & status",
+    neededFor: "Listing all active Workspace IDs, aliases & status",
   },
   {
     scope: "https://www.googleapis.com/auth/admin.directory.group.readonly",
@@ -81,54 +70,40 @@ export const REQUIRED_WORKSPACE_SCOPES = [
     label: "Meet Spaces (Read-only)",
     neededFor: "Reading conferenceRecords, recordings & transcripts",
   },
+  {
+    scope: "https://www.googleapis.com/auth/drive.readonly",
+    label: "Drive (Read-only)",
+    neededFor: "Reading Meet recordings & transcripts saved to Workspace Drive",
+  },
+];
+
+export const DEFAULT_MEET_HOST_POOL = [
+  "ajay.mokta@unisole.org",
+  "contact@unisole.org",
 ] as const;
 
-function maskValue(val?: string): string {
-  if (!val) return "—";
-  if (val.length <= 10) return `SET (${val.length} chars)`;
-  return `${val.slice(0, 6)}...${val.slice(-4)} (${val.length} chars)`;
-}
-
-function extractHttpStatus(err: any): number | undefined {
-  return (
-    err?.status ||
-    err?.code ||
-    err?.response?.status ||
-    (typeof err?.cause?.status === "number" ? err.cause.status : undefined)
-  );
-}
-
-function extractErrorMessage(err: any): string {
-  return (
-    err?.response?.data?.error?.message ||
-    err?.response?.data?.error_description ||
-    (typeof err?.response?.data?.error === "string" ? err.response.data.error : "") ||
-    err?.message ||
-    String(err)
-  );
-}
-
-function buildFixHint(errMsg: string, httpStatus: number | undefined, requiredScope: string): string {
-  const lower = errMsg.toLowerCase();
-  if (lower.includes("insufficient authentication scopes") || lower.includes("insufficientpermissions")) {
-    return `Missing scope: ${requiredScope}. Re-authorize OAuth2 or add this scope in Domain-Wide Delegation.`;
-  }
-  if (lower.includes("has not been used") || lower.includes("not enabled") || lower.includes("accessnotconfigured")) {
-    return "Enable this API in Google Cloud Console -> APIs & Services -> Library.";
-  }
-  if (lower.includes("unauthorized_client")) {
-    return "Service Account Client ID is not authorized in admin.google.com -> Security -> API controls -> Domain-wide delegation for this scope.";
-  }
-  if (lower.includes("invalid_grant")) {
-    return "Refresh token expired/revoked (common if OAuth consent screen is in Testing mode >7 days) or impersonated admin email is invalid.";
-  }
-  if (httpStatus === 404) {
-    return "Resource not found (check folder ID or whether the API endpoint/resource exists).";
-  }
-  if (httpStatus === 403) {
-    return `Forbidden (403). Verify Super Admin role, enabled API, and scope: ${requiredScope}`;
-  }
-  return "Check Google Cloud Console credentials, enabled APIs, and Workspace Admin permissions.";
+export interface MeetSpaceMeta {
+  type: "GOOGLE_MEET_META";
+  spaceName: string;
+  meetingUri: string;
+  meetingCode: string | null;
+  hostEmail: string;
+  accessType: "OPEN" | "TRUSTED" | "RESTRICTED";
+  autoRecord: boolean;
+  autoTranscribe: boolean;
+  conferenceRecordId?: string | null;
+  conferenceCount?: number;
+  recordingState?: string | null;
+  recordingUrl?: string | null;
+  transcriptState?: string | null;
+  transcriptUrl?: string | null;
+  participants?: Array<{
+    displayName: string;
+    user?: string | null;
+    earliestStartTime?: string | null;
+    latestEndTime?: string | null;
+  }>;
+  lastSyncedAt?: string | null;
 }
 
 interface ServiceAccountCreds {
@@ -138,6 +113,59 @@ interface ServiceAccountCreds {
   project_id?: string;
   source: "GOOGLE_WORKSPACE_SA_JSON" | "GOOGLE_WORKSPACE_SA_KEY_PATH";
   path?: string;
+}
+
+class GoogleHttpError extends Error {
+  status: number;
+  data: any;
+  constructor(status: number, message: string, data?: any) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+function maskValue(val?: string): string {
+  if (!val) return "—";
+  if (val.length <= 10) return `SET (${val.length} chars)`;
+  return `${val.slice(0, 6)}...${val.slice(-4)} (${val.length} chars)`;
+}
+
+function extractHttpStatus(err: any): number | undefined {
+  return err?.status || err?.code || err?.response?.status || undefined;
+}
+
+function extractErrorMessage(err: any): string {
+  return (
+    err?.data?.error?.message ||
+    err?.data?.error_description ||
+    err?.response?.data?.error?.message ||
+    err?.message ||
+    String(err)
+  );
+}
+
+function buildFixHint(errMsg: string, httpStatus: number | undefined, requiredScope: string): string {
+  const lower = errMsg.toLowerCase();
+  if (lower.includes("unauthorized_client")) {
+    return `Service Account Client ID is NOT authorized in admin.google.com -> Security -> API controls -> Domain-wide delegation for scope: ${requiredScope}`;
+  }
+  if (lower.includes("insufficient authentication scopes") || lower.includes("insufficientpermissions")) {
+    return `Add scope ${requiredScope} in Domain-Wide Delegation inside admin.google.com.`;
+  }
+  if (lower.includes("has not been used") || lower.includes("not enabled") || lower.includes("accessnotconfigured")) {
+    return "Enable this API in your Workspace Google Cloud Console -> APIs & Services -> Library.";
+  }
+  if (lower.includes("invalid_grant")) {
+    return "Check that GOOGLE_WORKSPACE_ADMIN_EMAIL is a valid active Super Admin email in your Workspace domain.";
+  }
+  if (httpStatus === 404) {
+    return "Resource not found (check GOOGLE_WORKSPACE_DRIVE_FOLDER_ID or resource ID).";
+  }
+  if (httpStatus === 403) {
+    return `Forbidden (403). Verify Super Admin role, enabled API, and DWD scope: ${requiredScope}`;
+  }
+  return "Check Service Account JSON, enabled APIs, and Domain-Wide Delegation settings.";
 }
 
 function loadServiceAccountCreds(): { creds: ServiceAccountCreds | null; error?: string } {
@@ -191,24 +219,60 @@ function loadServiceAccountCreds(): { creds: ServiceAccountCreds | null; error?:
   return { creds: null };
 }
 
-function getOAuthClient() {
-  const clientId = (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
-  const clientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
-  const refreshToken = (process.env.GOOGLE_OAUTH_REFRESH_TOKEN || "").trim();
-  if (!clientId || !clientSecret || !refreshToken) return null;
-
-  const oauth2Client = new google.auth.OAuth2(clientId, clientSecret);
-  oauth2Client.setCredentials({ refresh_token: refreshToken });
-  return oauth2Client;
+export function isGoogleWorkspaceConfigured(): boolean {
+  const { creds } = loadServiceAccountCreds();
+  const adminEmail = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  return Boolean(creds && adminEmail);
 }
 
-function getServiceAccountJwt(creds: ServiceAccountCreds, subjectEmail: string, scopes: string[]) {
-  return new google.auth.JWT({
+export function extractMeetCodeFromUrl(url?: string | null): string | null {
+  if (!url) return null;
+  const m = String(url).match(/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+async function getAccessToken(creds: ServiceAccountCreds, subjectEmail: string, scopes: string[]): Promise<string> {
+  const jwt = new JWT({
     email: creds.client_email,
     key: creds.private_key,
     scopes,
     subject: subjectEmail,
   });
+  const tokenRes = await jwt.getAccessToken();
+  const token = tokenRes?.token;
+  if (!token) throw new Error("Failed to obtain Google access token via Service Account DWD.");
+  return token;
+}
+
+async function gFetch<T = any>(
+  token: string,
+  url: string,
+  init?: { method?: string; body?: unknown }
+): Promise<T> {
+  const res = await fetch(url, {
+    method: init?.method || "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const msg =
+      data?.error?.message ||
+      data?.error_description ||
+      (typeof data?.error === "string" ? data.error : "") ||
+      `Google API HTTP ${res.status}`;
+    throw new GoogleHttpError(res.status, msg, data);
+  }
+  return data as T;
 }
 
 async function runProbe(
@@ -242,438 +306,265 @@ async function runProbe(
 }
 
 export async function runGoogleWorkspaceDiagnostics() {
+  const { creds: saCreds, error: saLoadError } = loadServiceAccountCreds();
+  const saJsonSet = Boolean(process.env.GOOGLE_WORKSPACE_SA_JSON?.trim());
+  const saPathSet = Boolean(process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim());
+  const saSourceLabel = saJsonSet
+    ? "Using GOOGLE_WORKSPACE_SA_JSON (inline JSON)"
+    : saPathSet
+      ? process.env.GOOGLE_WORKSPACE_SA_KEY_PATH!.trim()
+      : "—";
+
   const envVars: EnvVarStatus[] = [
     {
-      name: "GOOGLE_OAUTH_CLIENT_ID",
-      set: Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID?.trim()),
-      preview: maskValue(process.env.GOOGLE_OAUTH_CLIENT_ID?.trim()),
-      category: "OAUTH2",
-      requiredFor: "OAuth2 Drive integration (existing)",
-    },
-    {
-      name: "GOOGLE_OAUTH_CLIENT_SECRET",
-      set: Boolean(process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim()),
-      preview: process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ? `SET (${process.env.GOOGLE_OAUTH_CLIENT_SECRET.trim().length} chars)` : "—",
-      category: "OAUTH2",
-      requiredFor: "OAuth2 Drive integration (existing)",
-    },
-    {
-      name: "GOOGLE_OAUTH_REFRESH_TOKEN",
-      set: Boolean(process.env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim()),
-      preview: process.env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim() ? `SET (${process.env.GOOGLE_OAUTH_REFRESH_TOKEN.trim().length} chars)` : "—",
-      category: "OAUTH2",
-      requiredFor: "OAuth2 Drive integration (existing)",
-    },
-    {
-      name: "GDRIVE_ROOT_FOLDER_ID",
-      set: Boolean(process.env.GDRIVE_ROOT_FOLDER_ID?.trim()),
-      preview: maskValue(process.env.GDRIVE_ROOT_FOLDER_ID?.trim()),
-      category: "DRIVE",
-      requiredFor: "Root Unisole-LMS Drive folder",
-    },
-    {
-      name: "GOOGLE_WORKSPACE_SA_KEY_PATH",
-      set: Boolean(process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim()),
-      preview: process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim() || "—",
-      category: "WORKSPACE_SA",
-      requiredFor: "Service Account JSON path (Admin SDK / Meet v2)",
-    },
-    {
-      name: "GOOGLE_WORKSPACE_SA_JSON",
-      set: Boolean(process.env.GOOGLE_WORKSPACE_SA_JSON?.trim()),
-      preview: process.env.GOOGLE_WORKSPACE_SA_JSON?.trim() ? "SET (inline JSON)" : "—",
-      category: "WORKSPACE_SA",
-      requiredFor: "Alternative inline Service Account JSON",
+      name: "GOOGLE_WORKSPACE_SA_JSON / _KEY_PATH",
+      set: Boolean(saCreds),
+      preview: saSourceLabel,
+      required: true,
+      requiredFor: "Workspace Service Account credential (provide either inline JSON or key path)",
     },
     {
       name: "GOOGLE_WORKSPACE_ADMIN_EMAIL",
       set: Boolean(process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL?.trim()),
       preview: process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL?.trim() || "—",
-      category: "WORKSPACE_SA",
-      requiredFor: "Super Admin email to impersonate via DWD",
+      required: true,
+      requiredFor: "Your Workspace Business Standard Super Admin email (for DWD impersonation)",
+    },
+    {
+      name: "GOOGLE_WORKSPACE_DRIVE_FOLDER_ID",
+      set: Boolean(process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID?.trim()),
+      preview: maskValue(process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID?.trim()),
+      required: false,
+      requiredFor: "Dedicated Workspace Drive folder ID for LMS V2 recordings",
     },
   ];
 
-  const oauthClient = getOAuthClient();
-  const { creds: saCreds, error: saLoadError } = loadServiceAccountCreds();
   const adminEmail = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const workspaceFolderId = (process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID || "").trim();
   const saReady = Boolean(saCreds && adminEmail);
 
+  const missingMsg = saLoadError
+    ? saLoadError
+    : !saCreds && !adminEmail
+      ? "Set GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) and GOOGLE_WORKSPACE_ADMIN_EMAIL in unisole-engine env."
+      : !saCreds
+        ? "Set GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) in unisole-engine env."
+        : "Set GOOGLE_WORKSPACE_ADMIN_EMAIL in unisole-engine env.";
+
+  const notConfiguredProbe = (
+    id: string,
+    name: string,
+    requiredScope: string,
+    fixHint?: string
+  ): ApiProbeResult => ({
+    id,
+    name,
+    status: "NOT_CONFIGURED",
+    authMode: "NONE",
+    latencyMs: 0,
+    summary: missingMsg,
+    requiredScope,
+    fixHint:
+      fixHint ||
+      "Create a Service Account in your Workspace Google Cloud project, authorize Domain-Wide Delegation in admin.google.com, and set the env vars.",
+  });
+
   const probes: ApiProbeResult[] = [];
-  let grantedOAuthScopes: string[] = [];
-  let oauthEmail: string | null = null;
-  let oauthTokenExpirySec: number | null = null;
 
-  // 1. OAuth2 Token Info Probe
-  if (!oauthClient) {
-    probes.push({
-      id: "oauth2-token",
-      name: "OAuth2 Token Exchange & Info",
-      status: "NOT_CONFIGURED",
-      authMode: "NONE",
-      latencyMs: 0,
-      summary: "Missing GOOGLE_OAUTH_CLIENT_ID / SECRET / REFRESH_TOKEN",
-      requiredScope: "https://www.googleapis.com/auth/drive.file",
-      fixHint: "Run npm run gdrive:auth or set OAuth2 env vars in unisole-engine/.env",
-    });
-  } else {
-    const tokenProbe = await runProbe(
-      {
-        id: "oauth2-token",
-        name: "OAuth2 Token Exchange & Info",
-        authMode: "OAUTH2",
-        requiredScope: "oauth2 tokeninfo",
-      },
-      async () => {
-        const tokenRes = await oauthClient.getAccessToken();
-        const accessToken = tokenRes.token;
-        if (!accessToken) {
-          throw new Error("OAuth2 refresh did not return an access_token.");
-        }
-        const info = await oauthClient.getTokenInfo(accessToken);
-        grantedOAuthScopes = info.scopes || [];
-        oauthEmail = info.email || null;
-        oauthTokenExpirySec = info.expiry_date
-          ? Math.max(0, Math.round((info.expiry_date - Date.now()) / 1000))
-          : null;
-        return {
-          summary: `Active token${oauthEmail ? ` for ${oauthEmail}` : ""} (${grantedOAuthScopes.length} scope(s))`,
-          details: {
-            email: oauthEmail,
-            scopes: grantedOAuthScopes,
-            expiresInSec: oauthTokenExpirySec,
-          },
-        };
-      }
+  if (!saReady || !saCreds) {
+    probes.push(
+      notConfiguredProbe("admin-users", "Admin SDK — Directory Users", "https://www.googleapis.com/auth/admin.directory.user.readonly"),
+      notConfiguredProbe("admin-groups", "Admin SDK — Directory Groups", "https://www.googleapis.com/auth/admin.directory.group.readonly"),
+      notConfiguredProbe("admin-domains", "Admin SDK — Domains", "https://www.googleapis.com/auth/admin.directory.domain.readonly"),
+      notConfiguredProbe("drive-about", "Workspace Drive API v3 (Storage & Account)", "https://www.googleapis.com/auth/drive.readonly"),
+      notConfiguredProbe("drive-workspace-folder", "Workspace Drive Folder (Optional LMS V2)", "https://www.googleapis.com/auth/drive.readonly"),
+      notConfiguredProbe("calendar-v3", "Google Calendar API v3", "https://www.googleapis.com/auth/calendar.events"),
+      notConfiguredProbe("meet-v2", "Google Meet REST API v2", "https://www.googleapis.com/auth/meetings.space.readonly")
     );
-    probes.push(tokenProbe);
-  }
-
-  // 2. Drive API v3 About / Storage Probe (prefer SA if ready, else OAuth2)
-  const driveAuthMode: "OAUTH2" | "SERVICE_ACCOUNT_DWD" | "NONE" = saReady
-    ? "SERVICE_ACCOUNT_DWD"
-    : oauthClient
-      ? "OAUTH2"
-      : "NONE";
-
-  if (driveAuthMode === "NONE") {
-    probes.push({
-      id: "drive-about",
-      name: "Google Drive API v3 (Account & Quota)",
-      status: "NOT_CONFIGURED",
-      authMode: "NONE",
-      latencyMs: 0,
-      summary: "No OAuth2 or Service Account credentials configured.",
-      requiredScope: "https://www.googleapis.com/auth/drive.file",
-    });
   } else {
-    const driveAuth =
-      driveAuthMode === "SERVICE_ACCOUNT_DWD" && saCreds
-        ? getServiceAccountJwt(saCreds, adminEmail, ["https://www.googleapis.com/auth/drive.readonly"])
-        : oauthClient!;
-    const drive = google.drive({ version: "v3", auth: driveAuth });
+    probes.push(
+      await runProbe(
+        {
+          id: "admin-users",
+          name: "Admin SDK — Directory Users",
+          authMode: "SERVICE_ACCOUNT_DWD",
+          requiredScope: "https://www.googleapis.com/auth/admin.directory.user.readonly",
+        },
+        async () => {
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/admin.directory.user.readonly"]);
+          const data = await gFetch<any>(token, "https://admin.googleapis.com/admin/directory/v1/users?customer=my_customer&maxResults=50&orderBy=email");
+          const users = (data.users || []).map((u: any) => ({
+            id: u.id,
+            email: u.primaryEmail,
+            name: u.name?.fullName,
+            suspended: Boolean(u.suspended),
+            isAdmin: Boolean(u.isAdmin),
+            lastLoginTime: u.lastLoginTime || null,
+            aliases: u.aliases || [],
+          }));
+          return { summary: `Found ${users.length} Workspace user(s)`, details: { count: users.length, users } };
+        }
+      )
+    );
+
+    probes.push(
+      await runProbe(
+        {
+          id: "admin-groups",
+          name: "Admin SDK — Directory Groups",
+          authMode: "SERVICE_ACCOUNT_DWD",
+          requiredScope: "https://www.googleapis.com/auth/admin.directory.group.readonly",
+        },
+        async () => {
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/admin.directory.group.readonly"]);
+          const data = await gFetch<any>(token, "https://admin.googleapis.com/admin/directory/v1/groups?customer=my_customer&maxResults=50");
+          const groups = (data.groups || []).map((g: any) => ({
+            id: g.id,
+            email: g.email,
+            name: g.name,
+            directMembersCount: g.directMembersCount,
+          }));
+          return { summary: `Found ${groups.length} group(s)`, details: { count: groups.length, groups } };
+        }
+      )
+    );
+
+    probes.push(
+      await runProbe(
+        {
+          id: "admin-domains",
+          name: "Admin SDK — Domains",
+          authMode: "SERVICE_ACCOUNT_DWD",
+          requiredScope: "https://www.googleapis.com/auth/admin.directory.domain.readonly",
+        },
+        async () => {
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/admin.directory.domain.readonly"]);
+          const data = await gFetch<any>(token, "https://admin.googleapis.com/admin/directory/v1/customer/my_customer/domains");
+          const domains = (data.domains || []).map((d: any) => ({
+            domainName: d.domainName,
+            isPrimary: Boolean(d.isPrimary),
+            verified: Boolean(d.verified),
+          }));
+          return {
+            summary: `Found ${domains.length} domain(s): ${domains.map((d: any) => d.domainName).join(", ") || "none"}`,
+            details: { count: domains.length, domains },
+          };
+        }
+      )
+    );
 
     probes.push(
       await runProbe(
         {
           id: "drive-about",
-          name: "Google Drive API v3 (Account & Quota)",
-          authMode: driveAuthMode,
-          requiredScope:
-            driveAuthMode === "SERVICE_ACCOUNT_DWD"
-              ? "https://www.googleapis.com/auth/drive.readonly"
-              : "https://www.googleapis.com/auth/drive.file",
+          name: "Workspace Drive API v3 (Storage & Account)",
+          authMode: "SERVICE_ACCOUNT_DWD",
+          requiredScope: "https://www.googleapis.com/auth/drive.readonly",
         },
         async () => {
-          const res = await drive.about.get({
-            fields: "user(displayName,emailAddress),storageQuota(limit,usage,usageInDrive)",
-          });
-          const user = res.data.user;
-          const quota = res.data.storageQuota;
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/drive.readonly"]);
+          const data = await gFetch<any>(token, "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress),storageQuota(limit,usage)");
+          const user = data.user;
+          const quota = data.storageQuota;
           const usageGb = quota?.usage ? (Number(quota.usage) / 1024 ** 3).toFixed(2) : "0";
           const limitGb = quota?.limit ? (Number(quota.limit) / 1024 ** 3).toFixed(2) : "unlimited";
           return {
-            summary: `Connected as ${user?.emailAddress || user?.displayName || "unknown"} — ${usageGb} GB / ${limitGb} GB`,
-            details: {
-              emailAddress: user?.emailAddress || null,
-              displayName: user?.displayName || null,
-              usageGB: usageGb,
-              limitGB: limitGb,
-            },
+            summary: `Connected as ${user?.emailAddress || user?.displayName || adminEmail} — ${usageGb} GB / ${limitGb} GB`,
+            details: { emailAddress: user?.emailAddress || null, usageGB: usageGb, limitGB: limitGb },
           };
         }
       )
     );
 
-    const rootFolderId = (process.env.GDRIVE_ROOT_FOLDER_ID || "").trim();
-    if (!rootFolderId) {
+    if (!workspaceFolderId) {
       probes.push({
-        id: "drive-root-folder",
-        name: "Google Drive Root Folder (Unisole-LMS)",
+        id: "drive-workspace-folder",
+        name: "Workspace Drive Folder (Optional LMS V2)",
         status: "NOT_CONFIGURED",
-        authMode: driveAuthMode,
+        authMode: "NONE",
         latencyMs: 0,
-        summary: "GDRIVE_ROOT_FOLDER_ID is not set.",
-        requiredScope: "https://www.googleapis.com/auth/drive.file",
+        summary: "GOOGLE_WORKSPACE_DRIVE_FOLDER_ID not set (optional).",
+        requiredScope: "https://www.googleapis.com/auth/drive.readonly",
       });
     } else {
       probes.push(
         await runProbe(
           {
-            id: "drive-root-folder",
-            name: "Google Drive Root Folder (Unisole-LMS)",
-            authMode: driveAuthMode,
-            requiredScope: "https://www.googleapis.com/auth/drive.file",
+            id: "drive-workspace-folder",
+            name: "Workspace Drive Folder (Optional LMS V2)",
+            authMode: "SERVICE_ACCOUNT_DWD",
+            requiredScope: "https://www.googleapis.com/auth/drive.readonly",
           },
           async () => {
-            const res = await drive.files.get({
-              fileId: rootFolderId,
-              fields: "id,name,mimeType,trashed,webViewLink",
-              supportsAllDrives: true,
-            });
-            if (res.data.trashed) {
-              throw new Error(`Folder "${res.data.name}" (${rootFolderId}) is in Trash.`);
+            const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/drive.readonly"]);
+            const data = await gFetch<any>(
+              token,
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(workspaceFolderId)}?fields=id,name,mimeType,trashed,webViewLink&supportsAllDrives=true`
+            );
+            if (data.trashed) {
+              throw new Error(`Folder "${data.name}" (${workspaceFolderId}) is in Trash.`);
             }
             return {
-              summary: `OK — "${res.data.name}" (${res.data.id})`,
-              details: {
-                id: res.data.id,
-                name: res.data.name,
-                mimeType: res.data.mimeType,
-                webViewLink: res.data.webViewLink || null,
-              },
+              summary: `OK — "${data.name}" (${data.id})`,
+              details: { id: data.id, name: data.name, webViewLink: data.webViewLink || null },
             };
           }
         )
       );
     }
-  }
 
-  // 3. Admin SDK Directory Probes (Users, Groups, Domains)
-  const adminProbeConfigs = [
-    {
-      id: "admin-users",
-      name: "Admin SDK — Directory Users",
-      requiredScope: "https://www.googleapis.com/auth/admin.directory.user.readonly",
-      run: async (jwt: any) => {
-        const admin = google.admin({ version: "directory_v1", auth: jwt });
-        const res = await admin.users.list({
-          customer: "my_customer",
-          maxResults: 50,
-          orderBy: "email",
-        });
-        const users = (res.data.users || []).map((u) => ({
-          id: u.id,
-          email: u.primaryEmail,
-          name: u.name?.fullName,
-          suspended: Boolean(u.suspended),
-          isAdmin: Boolean(u.isAdmin),
-          isDelegatedAdmin: Boolean(u.isDelegatedAdmin),
-          lastLoginTime: u.lastLoginTime || null,
-          aliases: u.aliases || [],
-        }));
-        return {
-          summary: `Found ${users.length} Workspace user(s)`,
-          details: { count: users.length, users },
-        };
-      },
-    },
-    {
-      id: "admin-groups",
-      name: "Admin SDK — Directory Groups",
-      requiredScope: "https://www.googleapis.com/auth/admin.directory.group.readonly",
-      run: async (jwt: any) => {
-        const admin = google.admin({ version: "directory_v1", auth: jwt });
-        const res = await admin.groups.list({
-          customer: "my_customer",
-          maxResults: 50,
-        });
-        const groups = (res.data.groups || []).map((g) => ({
-          id: g.id,
-          email: g.email,
-          name: g.name,
-          directMembersCount: g.directMembersCount,
-        }));
-        return {
-          summary: `Found ${groups.length} group(s)`,
-          details: { count: groups.length, groups },
-        };
-      },
-    },
-    {
-      id: "admin-domains",
-      name: "Admin SDK — Domains",
-      requiredScope: "https://www.googleapis.com/auth/admin.directory.domain.readonly",
-      run: async (jwt: any) => {
-        const admin = google.admin({ version: "directory_v1", auth: jwt });
-        const res = await admin.domains.list({ customer: "my_customer" });
-        const domains = (res.data.domains || []).map((d) => ({
-          domainName: d.domainName,
-          isPrimary: Boolean(d.isPrimary),
-          verified: Boolean(d.verified),
-        }));
-        return {
-          summary: `Found ${domains.length} domain(s): ${domains.map((d) => d.domainName).join(", ") || "none"}`,
-          details: { count: domains.length, domains },
-        };
-      },
-    },
-  ];
-
-  for (const cfg of adminProbeConfigs) {
-    if (!saReady || !saCreds) {
-      probes.push({
-        id: cfg.id,
-        name: cfg.name,
-        status: "NOT_CONFIGURED",
-        authMode: "NONE",
-        latencyMs: 0,
-        summary: saLoadError
-          ? saLoadError
-          : "Requires GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) + GOOGLE_WORKSPACE_ADMIN_EMAIL.",
-        requiredScope: cfg.requiredScope,
-        fixHint:
-          "Create a Service Account in Google Cloud Console, enable Domain-Wide Delegation in admin.google.com with this scope, and set the env vars.",
-      });
-    } else {
-      const jwt = getServiceAccountJwt(saCreds, adminEmail, [cfg.requiredScope]);
-      probes.push(
-        await runProbe(
-          {
-            id: cfg.id,
-            name: cfg.name,
-            authMode: "SERVICE_ACCOUNT_DWD",
-            requiredScope: cfg.requiredScope,
-          },
-          () => cfg.run(jwt)
-        )
-      );
-    }
-  }
-
-  // 4. Google Calendar API v3 Probe
-  const calAuth = saReady && saCreds
-    ? getServiceAccountJwt(saCreds, adminEmail, ["https://www.googleapis.com/auth/calendar.events"])
-    : oauthClient;
-  const calMode: "OAUTH2" | "SERVICE_ACCOUNT_DWD" | "NONE" = saReady
-    ? "SERVICE_ACCOUNT_DWD"
-    : oauthClient
-      ? "OAUTH2"
-      : "NONE";
-
-  if (!calAuth) {
-    probes.push({
-      id: "calendar-v3",
-      name: "Google Calendar API v3",
-      status: "NOT_CONFIGURED",
-      authMode: "NONE",
-      latencyMs: 0,
-      summary: "No OAuth2 or Service Account credentials configured.",
-      requiredScope: "https://www.googleapis.com/auth/calendar.events",
-    });
-  } else {
     probes.push(
       await runProbe(
         {
           id: "calendar-v3",
           name: "Google Calendar API v3",
-          authMode: calMode,
+          authMode: "SERVICE_ACCOUNT_DWD",
           requiredScope: "https://www.googleapis.com/auth/calendar.events",
         },
         async () => {
-          const calendar = google.calendar({ version: "v3", auth: calAuth });
-          const res = await calendar.events.list({
-            calendarId: "primary",
-            maxResults: 5,
-            singleEvents: true,
-          });
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/calendar.events"]);
+          const data = await gFetch<any>(token, "https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=5&singleEvents=true");
           return {
-            summary: `Calendar reachable (${res.data.items?.length ?? 0} sample event(s))`,
-            details: { sampleCount: res.data.items?.length ?? 0 },
+            summary: `Calendar reachable (${data.items?.length ?? 0} sample event(s))`,
+            details: { sampleCount: data.items?.length ?? 0 },
           };
         }
       )
     );
-  }
 
-  // 5. Google Meet REST API v2 Probe
-  const meetAuth = saReady && saCreds
-    ? getServiceAccountJwt(saCreds, adminEmail, ["https://www.googleapis.com/auth/meetings.space.readonly"])
-    : oauthClient;
-  const meetMode: "OAUTH2" | "SERVICE_ACCOUNT_DWD" | "NONE" = saReady
-    ? "SERVICE_ACCOUNT_DWD"
-    : oauthClient
-      ? "OAUTH2"
-      : "NONE";
-
-  if (!meetAuth) {
-    probes.push({
-      id: "meet-v2",
-      name: "Google Meet REST API v2",
-      status: "NOT_CONFIGURED",
-      authMode: "NONE",
-      latencyMs: 0,
-      summary: "No OAuth2 or Service Account credentials configured.",
-      requiredScope: "https://www.googleapis.com/auth/meetings.space.readonly",
-    });
-  } else {
     probes.push(
       await runProbe(
         {
           id: "meet-v2",
           name: "Google Meet REST API v2",
-          authMode: meetMode,
+          authMode: "SERVICE_ACCOUNT_DWD",
           requiredScope: "https://www.googleapis.com/auth/meetings.space.readonly",
         },
         async () => {
-          const meet = google.meet({ version: "v2", auth: meetAuth });
-          const res = await meet.conferenceRecords.list({ pageSize: 5 });
-          const records = res.data.conferenceRecords || [];
+          const token = await getAccessToken(saCreds, adminEmail, ["https://www.googleapis.com/auth/meetings.space.readonly"]);
+          const data = await gFetch<any>(token, "https://meet.googleapis.com/v2/conferenceRecords?pageSize=5");
+          const records = data.conferenceRecords || [];
           return {
             summary: `Meet API reachable (${records.length} recent conference record(s))`,
-            details: {
-              count: records.length,
-              records: records.map((r) => ({
-                name: r.name,
-                startTime: r.startTime,
-                endTime: r.endTime,
-                space: r.space,
-              })),
-            },
+            details: { count: records.length },
           };
         }
       )
     );
   }
 
-  // Scopes checklist
-  const scopeChecklist: ScopeStatus[] = REQUIRED_WORKSPACE_SCOPES.map((s) => ({
-    scope: s.scope,
-    label: s.label,
-    neededFor: s.neededFor,
-    grantedInOAuth: grantedOAuthScopes.includes(s.scope),
-  }));
-
-  // Super Admin Access Matrix
   const findProbe = (id: string) => probes.find((p) => p.id === id);
   const statusFromProbe = (id: string): AccessMatrixRow["currentAppStatus"] => {
     const p = findProbe(id);
-    if (!p) return "MISSING_SA_SETUP";
+    if (!p || p.status === "NOT_CONFIGURED") return "MISSING_SA_SETUP";
     if (p.status === "OK") return "WORKING";
-    if (p.status === "NOT_CONFIGURED") return "MISSING_SA_SETUP";
     if ((p.error || "").toLowerCase().includes("scope") || p.httpStatus === 403) return "MISSING_SCOPE";
     return "ERROR";
   };
 
   const superAdminAccessMatrix: AccessMatrixRow[] = [
     {
-      capability: "Store & read LMS files in Unisole-LMS Drive folder",
-      superAdminCanDo: true,
-      currentAppStatus: statusFromProbe("drive-root-folder"),
-      reason: findProbe("drive-root-folder")?.summary || "Not probed",
-    },
-    {
-      capability: "List all 4-5 Google Workspace email IDs, aliases & status",
+      capability: "List all Google Workspace email IDs, aliases & status",
       superAdminCanDo: true,
       currentAppStatus: statusFromProbe("admin-users"),
       reason: findProbe("admin-users")?.summary || "Requires SA + DWD",
@@ -691,70 +582,63 @@ export async function runGoogleWorkspaceDiagnostics() {
       reason: findProbe("admin-domains")?.summary || "Requires SA + DWD",
     },
     {
+      capability: "Read Workspace Drive storage & recordings",
+      superAdminCanDo: true,
+      currentAppStatus: statusFromProbe("drive-about"),
+      reason: findProbe("drive-about")?.summary || "Requires SA + DWD",
+    },
+    {
       capability: "Schedule Google Calendar events & send invites",
       superAdminCanDo: true,
       currentAppStatus: statusFromProbe("calendar-v3"),
-      reason: findProbe("calendar-v3")?.summary || "Needs calendar.events scope",
+      reason: findProbe("calendar-v3")?.summary || "Requires SA + DWD",
     },
     {
       capability: "Create Meet spaces (OPEN + auto-record + auto-transcribe)",
       superAdminCanDo: true,
       currentAppStatus: statusFromProbe("meet-v2"),
-      reason: findProbe("meet-v2")?.summary || "Needs Meet v2 API + scopes",
+      reason: findProbe("meet-v2")?.summary || "Requires SA + DWD",
     },
     {
-      capability: "Fetch recordings & transcripts into LMS from Drive",
+      capability: "Fetch recordings & transcripts from Workspace Drive into LMS V2",
       superAdminCanDo: true,
       currentAppStatus: statusFromProbe("meet-v2"),
       reason:
         findProbe("meet-v2")?.status === "OK" && findProbe("drive-about")?.status === "OK"
-          ? "Meet v2 + Drive API reachable"
-          : "Requires Meet v2 API + Drive read access",
+          ? "Meet v2 + Workspace Drive reachable"
+          : "Requires Meet v2 API + Workspace Drive read scope",
     },
   ];
 
-  const workingCount = probes.filter((p) => p.status === "OK").length;
-  const failingCount = probes.filter((p) => p.status === "FAIL").length;
-  const unconfiguredCount = probes.filter((p) => p.status === "NOT_CONFIGURED").length;
-
   return {
     timestamp: new Date().toISOString(),
-    sdk: {
-      package: "googleapis",
-      loaded: true,
-    },
+    sdk: { package: "google-auth-library", loaded: true },
+    isolatedFromLegacyLms: true,
+    legacyNote:
+      "Old LMS credentials (GOOGLE_OAUTH_* / GDRIVE_ROOT_FOLDER_ID) are completely isolated and untouched by this LMS V2 Workspace integration.",
     summary: {
       totalProbes: probes.length,
-      working: workingCount,
-      failing: failingCount,
-      notConfigured: unconfiguredCount,
-      activeAuthModes: [
-        ...(oauthClient ? ["OAUTH2"] : []),
-        ...(saReady ? ["SERVICE_ACCOUNT_DWD"] : []),
-      ],
+      working: probes.filter((p) => p.status === "OK").length,
+      failing: probes.filter((p) => p.status === "FAIL").length,
+      notConfigured: probes.filter((p) => p.status === "NOT_CONFIGURED").length,
+      activeAuthModes: saReady ? ["SERVICE_ACCOUNT_DWD"] : [],
     },
     authFlow: {
-      currentOAuth2: {
-        configured: Boolean(oauthClient),
-        email: oauthEmail,
-        grantedScopes: grantedOAuthScopes,
-        expiresInSec: oauthTokenExpirySec,
-        description:
-          "Existing flow from gdrive:auth — uses OAuth2 refresh token (currently for Drive file storage). Cannot call Admin SDK Directory API for org-wide users unless granted by a Super Admin.",
-      },
       serviceAccountDwd: {
         configured: saReady,
         saEmail: saCreds?.client_email || null,
         saClientId: saCreds?.client_id || null,
+        saProjectId: saCreds?.project_id || null,
         saSource: saCreds?.source || null,
         adminImpersonationEmail: adminEmail || null,
         loadError: saLoadError || null,
+        dwdScopesCsv: REQUIRED_WORKSPACE_SCOPES.map((s) => s.scope).join(","),
         description:
-          "Target Workspace flow — Service Account with Domain-Wide Delegation impersonates your Super Admin (or any of the 4-5 host accounts) to manage Admin SDK, Meet v2, Calendar, and Drive.",
+          "Dedicated LMS V2 flow — Service Account with Domain-Wide Delegation impersonates your Google Workspace Business Standard Super Admin (or any active host account) without touching old LMS creds.",
       },
     },
     envVars,
-    scopeChecklist,
+    scopeChecklist: REQUIRED_WORKSPACE_SCOPES,
     probes,
     superAdminAccessMatrix,
   };
@@ -766,19 +650,17 @@ export async function listWorkspaceUsersViaAdminSdk() {
   if (!creds || !adminEmail) {
     throw new Error(
       error ||
-        "Service Account + GOOGLE_WORKSPACE_ADMIN_EMAIL not configured. Set GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) and GOOGLE_WORKSPACE_ADMIN_EMAIL."
+        "Workspace Service Account not configured yet. Set GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) and GOOGLE_WORKSPACE_ADMIN_EMAIL."
     );
   }
-  const jwt = getServiceAccountJwt(creds, adminEmail, [
+  const token = await getAccessToken(creds, adminEmail, [
     "https://www.googleapis.com/auth/admin.directory.user.readonly",
   ]);
-  const admin = google.admin({ version: "directory_v1", auth: jwt });
-  const res = await admin.users.list({
-    customer: "my_customer",
-    maxResults: 100,
-    orderBy: "email",
-  });
-  return (res.data.users || []).map((u) => ({
+  const data = await gFetch<any>(
+    token,
+    "https://admin.googleapis.com/admin/directory/v1/users?customer=my_customer&maxResults=100&orderBy=email"
+  );
+  return (data.users || []).map((u: any) => ({
     id: u.id,
     primaryEmail: u.primaryEmail,
     fullName: u.name?.fullName || "",
@@ -797,93 +679,42 @@ export async function testCreateMeetSpace(options?: {
   autoRecord?: boolean;
   autoTranscribe?: boolean;
 }) {
-  const { creds } = loadServiceAccountCreds();
+  const { creds, error } = loadServiceAccountCreds();
   const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
   const hostEmail = (options?.hostEmail || defaultAdmin || "").trim();
-  const scope = "https://www.googleapis.com/auth/meetings.space.created";
 
-  let authMode: "SERVICE_ACCOUNT_DWD" | "OAUTH2";
-  let authClient: any;
-
-  if (creds && hostEmail) {
-    authMode = "SERVICE_ACCOUNT_DWD";
-    authClient = getServiceAccountJwt(creds, hostEmail, [scope]);
-  } else {
-    const oauthClient = getOAuthClient();
-    if (!oauthClient) {
-      throw new Error("Neither Service Account+DWD nor OAuth2 credentials are configured.");
-    }
-    authMode = "OAUTH2";
-    authClient = oauthClient;
+  if (!creds || !hostEmail) {
+    throw new Error(
+      error ||
+        "Workspace Service Account not configured yet. Set GOOGLE_WORKSPACE_SA_KEY_PATH (or _JSON) and GOOGLE_WORKSPACE_ADMIN_EMAIL."
+    );
   }
 
-  const meet = google.meet({ version: "v2", auth: authClient });
+  const token = await getAccessToken(creds, hostEmail, [
+    "https://www.googleapis.com/auth/meetings.space.created",
+  ]);
   const accessType = options?.accessType || "OPEN";
   const autoRecord = options?.autoRecord !== false;
   const autoTranscribe = options?.autoTranscribe !== false;
 
-  const res = await meet.spaces.create({
-    requestBody: {
+  const space = await gFetch<any>(token, "https://meet.googleapis.com/v2/spaces", {
+    method: "POST",
+    body: {
       config: {
         accessType,
         artifactConfig: {
-          recordingConfig: {
-            autoRecordingGeneration: autoRecord ? "ON" : "OFF",
-          },
-          transcriptionConfig: {
-            autoTranscriptionGeneration: autoTranscribe ? "ON" : "OFF",
-          },
+          recordingConfig: { autoRecordingGeneration: autoRecord ? "ON" : "OFF" },
+          transcriptionConfig: { autoTranscriptionGeneration: autoTranscribe ? "ON" : "OFF" },
         },
       },
     },
   });
 
   return {
-    authMode,
-    impersonatedHost: authMode === "SERVICE_ACCOUNT_DWD" ? hostEmail : null,
-    space: res.data,
+    authMode: "SERVICE_ACCOUNT_DWD",
+    impersonatedHost: hostEmail,
+    space,
   };
-}
-
-export const DEFAULT_MEET_HOST_POOL = [
-  "ajay.mokta@unisole.org",
-  "contact@unisole.org",
-] as const;
-
-export function isGoogleWorkspaceConfigured(): boolean {
-  const { creds } = loadServiceAccountCreds();
-  const adminEmail = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
-  return Boolean(creds && adminEmail);
-}
-
-export function extractMeetCodeFromUrl(url?: string | null): string | null {
-  if (!url) return null;
-  const m = String(url).match(/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i);
-  return m ? m[1].toLowerCase() : null;
-}
-
-export interface MeetSpaceMeta {
-  type: "GOOGLE_MEET_META";
-  spaceName: string;
-  meetingUri: string;
-  meetingCode: string | null;
-  hostEmail: string;
-  accessType: "OPEN" | "TRUSTED" | "RESTRICTED";
-  autoRecord: boolean;
-  autoTranscribe: boolean;
-  conferenceRecordId?: string | null;
-  conferenceCount?: number;
-  recordingState?: string | null;
-  recordingUrl?: string | null;
-  transcriptState?: string | null;
-  transcriptUrl?: string | null;
-  participants?: Array<{
-    displayName: string;
-    user?: string | null;
-    earliestStartTime?: string | null;
-    latestEndTime?: string | null;
-  }>;
-  lastSyncedAt?: string | null;
 }
 
 export async function createClassMeetSpace(options?: {
@@ -933,26 +764,26 @@ export async function syncMeetSpaceArtifacts(params: {
     );
   }
 
-  const jwt = getServiceAccountJwt(creds, hostEmail, [
+  const token = await getAccessToken(creds, hostEmail, [
     "https://www.googleapis.com/auth/meetings.space.readonly",
   ]);
-  const meet = google.meet({ version: "v2", auth: jwt });
 
   let spaceName = (params.spaceName || "").trim();
   const meetingCode = (params.meetingCode || extractMeetCodeFromUrl(params.meetingUri) || "").trim();
   if (!spaceName && meetingCode) {
-    const s = await meet.spaces.get({ name: `spaces/${meetingCode}` });
-    spaceName = s.data.name || "";
+    const s = await gFetch<any>(token, `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`);
+    spaceName = s.name || "";
   }
   if (!spaceName) {
     throw new Error("No Google Meet space name or meeting code found for this lecture.");
   }
 
-  const crRes = await meet.conferenceRecords.list({
-    filter: `space.name = "${spaceName}"`,
-    pageSize: 20,
-  });
-  const records = (crRes.data.conferenceRecords || []).sort((a, b) => {
+  const filter = encodeURIComponent(`space.name = "${spaceName}"`);
+  const crData = await gFetch<any>(
+    token,
+    `https://meet.googleapis.com/v2/conferenceRecords?filter=${filter}&pageSize=20`
+  );
+  const records: any[] = (crData.conferenceRecords || []).sort((a: any, b: any) => {
     const ta = a.startTime ? new Date(a.startTime).getTime() : 0;
     const tb = b.startTime ? new Date(b.startTime).getTime() : 0;
     return tb - ta;
@@ -973,7 +804,6 @@ export async function syncMeetSpaceArtifacts(params: {
     };
   }
 
-  // Pick the latest conference record that has recordings/transcripts, else the most recent one
   let chosen = records[0];
   let chosenRecordings: any[] = [];
   let chosenTranscripts: any[] = [];
@@ -981,14 +811,14 @@ export async function syncMeetSpaceArtifacts(params: {
 
   for (const r of records) {
     if (!r.name) continue;
-    const [recRes, trRes, partRes] = await Promise.all([
-      meet.conferenceRecords.recordings.list({ parent: r.name }).catch(() => ({ data: { recordings: [] } })),
-      meet.conferenceRecords.transcripts.list({ parent: r.name }).catch(() => ({ data: { transcripts: [] } })),
-      meet.conferenceRecords.participants.list({ parent: r.name }).catch(() => ({ data: { participants: [] } })),
+    const [recData, trData, partData] = await Promise.all([
+      gFetch<any>(token, `https://meet.googleapis.com/v2/${r.name}/recordings`).catch(() => ({ recordings: [] })),
+      gFetch<any>(token, `https://meet.googleapis.com/v2/${r.name}/transcripts`).catch(() => ({ transcripts: [] })),
+      gFetch<any>(token, `https://meet.googleapis.com/v2/${r.name}/participants`).catch(() => ({ participants: [] })),
     ]);
-    const recs = recRes.data.recordings || [];
-    const trs = trRes.data.transcripts || [];
-    const parts = partRes.data.participants || [];
+    const recs = recData.recordings || [];
+    const trs = trData.transcripts || [];
+    const parts = partData.participants || [];
     if (recs.length > 0 || trs.length > 0) {
       chosen = r;
       chosenRecordings = recs;
@@ -1014,7 +844,7 @@ export async function syncMeetSpaceArtifacts(params: {
       ? `https://docs.google.com/document/d/${latestTr.docsDestination.document}/edit`
       : null);
 
-  const participants = chosenParticipants.map((p) => ({
+  const participants = chosenParticipants.map((p: any) => ({
     displayName:
       p.signedinUser?.displayName ||
       p.anonymousUser?.displayName ||
