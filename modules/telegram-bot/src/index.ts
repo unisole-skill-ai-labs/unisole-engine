@@ -103,6 +103,13 @@ async function sendDmsAt20PerSecond(params: {
   html: string;
   buttonUrl?: string | null;
   buttonLabel?: string | null;
+  logMeta?: {
+    pool: Pool;
+    batchId: string;
+    senderUserId: string;
+    plainText: string;
+    studentIdByChatId: Map<number, string>;
+  };
 }): Promise<{ sentCount: number; failedCount: number; firstError: string | null }> {
   const CHUNK_SIZE = 20;
   const WINDOW_MS = 1000;
@@ -129,13 +136,40 @@ async function sendDmsAt20PerSecond(params: {
       )
     );
 
-    for (const r of results) {
+    for (let idx = 0; idx < results.length; idx++) {
+      const r = results[idx];
+      const chatId = chunk[idx];
+      const studentId = params.logMeta?.studentIdByChatId.get(chatId);
       if (r.status === "fulfilled") {
         sentCount += 1;
+        if (params.logMeta && studentId) {
+          const msgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+          const tgMsgId = (r.value as any)?.message_id || null;
+          params.logMeta.pool
+            .query(
+              `INSERT INTO public.batch_messages
+                 (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+               VALUES ($1, $2, $3, $4, 'BOT', 'TELEGRAM', $5, NOW(), $6)`,
+              [msgId, params.logMeta.batchId, studentId, params.logMeta.senderUserId, params.logMeta.plainText, tgMsgId]
+            )
+            .catch(() => {});
+        }
       } else {
         failedCount += 1;
+        const errMsg = (r.reason as any)?.description || (r.reason as any)?.message || String(r.reason);
         if (!firstError) {
-          firstError = (r.reason as any)?.description || (r.reason as any)?.message || String(r.reason);
+          firstError = errMsg;
+        }
+        if (params.logMeta && studentId) {
+          const msgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+          params.logMeta.pool
+            .query(
+              `INSERT INTO public.batch_messages
+                 (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivery_error)
+               VALUES ($1, $2, $3, $4, 'BOT', 'TELEGRAM', $5, $6)`,
+              [msgId, params.logMeta.batchId, studentId, params.logMeta.senderUserId, params.logMeta.plainText, errMsg]
+            )
+            .catch(() => {});
         }
       }
     }
@@ -611,12 +645,28 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
           ? batch.meeting_link || null
           : null;
 
+      const studentIdByChatId = new Map<number, string>();
+      for (const r of rosterRes.rows) {
+        const cid = Number(r.telegram_chat_id);
+        if (Number.isFinite(cid) && cid > 0 && r.id) {
+          studentIdByChatId.set(cid, String(r.id));
+        }
+      }
+      const plainText = html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+
       const result = await sendDmsAt20PerSecond({
         bot,
         chatIds,
         html,
         buttonUrl: resolvedUrl,
         buttonLabel,
+        logMeta: {
+          pool,
+          batchId,
+          senderUserId: auth.userId,
+          plainText,
+          studentIdByChatId,
+        },
       });
 
       res.json({
@@ -759,13 +809,35 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
 
       bot.on("message:text", async (ctx) => {
         if (ctx.chat.type !== "private" || !pool) return;
-        const existing = await pool.query(
-          `SELECT name FROM public.users WHERE telegram_user_id = $1 LIMIT 1`,
+        const incomingText = String(ctx.message?.text || "").trim();
+        const existing = await pool.query<{ id: string; name: string }>(
+          `SELECT id, name FROM public.users WHERE telegram_user_id = $1 LIMIT 1`,
           [ctx.from?.id]
         );
         if (existing.rows[0]) {
+          const user = existing.rows[0];
+          // Persist incoming Telegram DM into public.batch_messages for Central Messaging System
+          if (incomingText && !incomingText.startsWith("/")) {
+            const bRes = await pool
+              .query<{ batch_id: string }>(
+                `SELECT batch_id FROM public.internship_batch_members WHERE user_id = $1 ORDER BY assigned_at DESC LIMIT 1`,
+                [user.id]
+              )
+              .catch(() => ({ rows: [] as { batch_id: string }[] }));
+            if (bRes.rows[0]?.batch_id) {
+              const msgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+              await pool
+                .query(
+                  `INSERT INTO public.batch_messages
+                     (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+                   VALUES ($1, $2, $3, $3, 'STUDENT', 'TELEGRAM', $4, NOW(), $5)`,
+                  [msgId, bRes.rows[0].batch_id, user.id, incomingText, ctx.message.message_id || null]
+                )
+                .catch(() => {});
+            }
+          }
           await ctx.reply(
-            `✅ You're already connected as <b>${escHtml(existing.rows[0].name)}</b>.\nThis bot sends class alerts &amp; updates directly here. (Send /unlink to disconnect.)`,
+            `✅ Message received, <b>${escHtml(user.name)}</b>! Our support team will reply here soon.\n<i>(Send /unlink to disconnect.)</i>`,
             { parse_mode: "HTML" }
           );
         } else {

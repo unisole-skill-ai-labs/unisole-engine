@@ -19,6 +19,33 @@ const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "UnisoleCampusB
   .trim()
   .replace(/^@/, "");
 
+async function sendTelegramText(
+  chatId: string,
+  text: string
+): Promise<{ messageId: number | null; error: string | null }> {
+  const token = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!token) {
+    return { messageId: null, error: null };
+  }
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.ok) {
+      return {
+        messageId: null,
+        error: data?.description || `Telegram API error (${resp.status})`,
+      };
+    }
+    return { messageId: Number(data?.result?.message_id) || null, error: null };
+  } catch (err: any) {
+    return { messageId: null, error: err?.message || "Failed to reach Telegram API" };
+  }
+}
+
 function formatHandle(raw: string | null | undefined): string | null {
   const clean = String(raw || "").trim().replace(/^@+/, "");
   return clean ? `@${clean}` : null;
@@ -146,13 +173,17 @@ v2AdminTelegramRouter.get(
          FROM public.batch_messages bm
          LEFT JOIN public.users u ON u.id = bm.sender_user_id
          WHERE bm.student_id = ANY($1::varchar[])
-           AND UPPER(bm.channel) IN ('ADMIN', 'TELEGRAM')
          ORDER BY bm.created_at ASC, bm.id ASC`,
         [studentIds]
       );
       for (const m of msgsRes.rows) {
         const list = messagesByStudent.get(m.studentId) || [];
-        list.push(m);
+        list.push({
+          ...m,
+          sentAt: m.sentAt instanceof Date ? m.sentAt.toISOString() : String(m.sentAt || ""),
+          deliveredAt: m.deliveredAt instanceof Date ? m.deliveredAt.toISOString() : (m.deliveredAt || null),
+          readAt: m.readAt instanceof Date ? m.readAt.toISOString() : (m.readAt || null),
+        });
         messagesByStudent.set(m.studentId, list);
       }
     }
@@ -161,7 +192,7 @@ v2AdminTelegramRouter.get(
       const telegramVerified = Boolean(r.telegramUserId && r.telegramChatId);
       const msgs = messagesByStudent.get(r.studentId) || [];
       const unreadCount = msgs.filter((m) => m.senderRole === "STUDENT" && !m.readAt).length;
-      const lastMessageAt = msgs.length > 0 ? msgs[msgs.length - 1].sentAt : null;
+      const lastMessageAt = msgs.length > 0 ? String(msgs[msgs.length - 1].sentAt || "") : "";
 
       return {
         id: `tg_thread_${r.studentId}`,
@@ -387,11 +418,12 @@ v2AdminTelegramRouter.post(
       throw new ValidationError("Student is not assigned to any batch.");
     }
 
+    const tgRes = await sendTelegramText(student.telegram_chat_id, text);
     const msgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
-         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at)
-       VALUES ($1, $2, $3, $4, 'ADMIN', 'ADMIN', $5, NOW())
+         (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id, delivery_error)
+       VALUES ($1, $2, $3, $4, 'ADMIN', 'TELEGRAM', $5, CASE WHEN $7::text IS NULL THEN NOW() ELSE NULL END, $6, $7)
        RETURNING
          id,
          batch_id AS "batchId",
@@ -405,8 +437,8 @@ v2AdminTelegramRouter.post(
          read_at AS "readAt",
          telegram_message_id::int AS "telegramMessageId",
          delivery_error AS "deliveryError",
-         'delivered' AS status`,
-      [msgId, batchId, studentId, req.user!.id, text]
+         CASE WHEN delivery_error IS NOT NULL THEN 'failed' ELSE 'delivered' END AS status`,
+      [msgId, batchId, studentId, req.user!.id, text, tgRes.messageId, tgRes.error]
     );
 
     res.status(201).json({
@@ -418,16 +450,57 @@ v2AdminTelegramRouter.post(
   })
 );
 
-// POST /api/v2/admin/telegram/messages/:messageId/retry — Retry a failed Telegram message
+// POST /api/v2/admin/telegram/students/:studentId/read — Persist read receipts for incoming learner messages
+v2AdminTelegramRouter.post(
+  "/students/:studentId/read",
+  blockDuringImpersonation("Mark Telegram thread read"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const studentId = String(req.params.studentId || "").trim();
+    const upd = await pool.query(
+      `UPDATE public.batch_messages
+       SET read_at = NOW(),
+           delivered_at = COALESCE(delivered_at, NOW())
+       WHERE student_id = $1
+         AND UPPER(sender_role) = 'STUDENT'
+         AND read_at IS NULL`,
+      [studentId]
+    );
+    res.json({ ok: true, updatedCount: upd.rowCount || 0 });
+  })
+);
+
+// POST /api/v2/admin/telegram/messages/:messageId/retry — Actually retry sending a failed Telegram message
 v2AdminTelegramRouter.post(
   "/messages/:messageId/retry",
   blockDuringImpersonation("Retry Telegram message"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const messageId = String(req.params.messageId || "").trim();
+    const existingRes = await pool.query<{
+      id: string;
+      text: string;
+      telegram_chat_id: string | null;
+    }>(
+      `SELECT bm.id, bm.text, u.telegram_chat_id::text
+       FROM public.batch_messages bm
+       JOIN public.users u ON u.id = bm.student_id
+       WHERE bm.id = $1
+       LIMIT 1`,
+      [messageId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Message not found.");
+    }
+    if (!existing.telegram_chat_id) {
+      throw new ValidationError("Student has not verified/linked Telegram yet.");
+    }
+
+    const tgRes = await sendTelegramText(existing.telegram_chat_id, existing.text);
     const upd = await pool.query(
       `UPDATE public.batch_messages
-       SET delivery_error = NULL,
-           delivered_at = NOW()
+       SET delivery_error = $2,
+           telegram_message_id = COALESCE($3, telegram_message_id),
+           delivered_at = CASE WHEN $2::text IS NULL THEN NOW() ELSE delivered_at END
        WHERE id = $1
        RETURNING
          id,
@@ -442,12 +515,9 @@ v2AdminTelegramRouter.post(
          read_at AS "readAt",
          telegram_message_id::int AS "telegramMessageId",
          delivery_error AS "deliveryError",
-         'delivered' AS status`,
-      [messageId]
+         CASE WHEN delivery_error IS NOT NULL THEN 'failed' ELSE 'delivered' END AS status`,
+      [messageId, tgRes.error, tgRes.messageId]
     );
-    if (!upd.rows[0]) {
-      throw new NotFoundError("Message not found.");
-    }
-    res.json({ ok: true, message: upd.rows[0] });
+    res.json({ ok: !tgRes.error, message: upd.rows[0] });
   })
 );
