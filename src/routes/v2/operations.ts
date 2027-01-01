@@ -478,6 +478,28 @@ v2OperationsRouter.post(
     }
 
     const staySec = Math.min(Math.max(Math.round(Number(req.body?.staySec) || 15), 5), 120);
+    const botUrl = (process.env.MEET_BOT_SERVICE_URL || "").trim().replace(/\/+$/, "");
+    if (botUrl) {
+      recentBotTriggers.set(lectureId, Date.now());
+      try {
+        const r = await fetch(`${botUrl}/trigger`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-bot-secret": (process.env.MEET_BOT_SECRET || "").trim(),
+          },
+          body: JSON.stringify({ meetUrl, staySec }),
+        });
+        const data = await r.json();
+        return res.status(r.status).json(data);
+      } catch (err: any) {
+        return res.status(502).json({
+          triggered: false,
+          error: `Cannot reach EC2 bot service: ${err?.message || "network error"}`,
+        });
+      }
+    }
+
     const headless = req.body?.headless === false ? "false" : "true";
     const profileDir =
       process.env.MEET_BOT_PROFILE_DIR ||

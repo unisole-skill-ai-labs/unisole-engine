@@ -86,11 +86,57 @@ googleWorkspaceRouter.get("/users", async (_req, res) => {
   }
 });
 
-googleWorkspaceRouter.get("/bot-status", (_req, res) => {
+googleWorkspaceRouter.get("/bot-status", async (_req, res) => {
+  const botUrl = (process.env.MEET_BOT_SERVICE_URL || "").trim().replace(/\/+$/, "");
+  if (botUrl) {
+    try {
+      const r = await fetch(`${botUrl}/status`, {
+        headers: { "x-bot-secret": (process.env.MEET_BOT_SECRET || "").trim() },
+      });
+      const data = await r.json();
+      return res.status(r.status).json(data);
+    } catch (err: any) {
+      return res.json({
+        status: "ok",
+        bot: {
+          status: "ERROR",
+          ok: false,
+          checkedAt: new Date().toISOString(),
+          message: `Cannot reach EC2 bot service (${botUrl}): ${err?.message || "network error"}`,
+          profileExists: false,
+          profileDir: botUrl,
+        },
+      });
+    }
+  }
   res.json({ status: "ok", bot: buildDefaultBotStatus() });
 });
 
 googleWorkspaceRouter.post("/bot-check", async (_req, res) => {
+  const botUrl = (process.env.MEET_BOT_SERVICE_URL || "").trim().replace(/\/+$/, "");
+  if (botUrl) {
+    try {
+      const r = await fetch(`${botUrl}/check-login`, {
+        method: "POST",
+        headers: { "x-bot-secret": (process.env.MEET_BOT_SECRET || "").trim() },
+      });
+      const data = await r.json();
+      return res.status(r.status).json(data);
+    } catch (err: any) {
+      return res.json({
+        status: "ok",
+        bot: {
+          status: "ERROR",
+          ok: false,
+          checkedAt: new Date().toISOString(),
+          message: `Cannot reach EC2 bot service (${botUrl}): ${err?.message || "network error"}`,
+          profileExists: false,
+          profileDir: botUrl,
+        },
+      });
+    }
+  }
+
   const profileDir = getBotProfileDir();
   const profileExists = fs.existsSync(profileDir);
   if (!profileExists) {
