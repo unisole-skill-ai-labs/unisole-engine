@@ -229,20 +229,22 @@ async function runProbe(
 }
 
 export async function runGoogleWorkspaceDiagnostics() {
+  const { creds: saCreds, error: saLoadError } = loadServiceAccountCreds();
+  const saJsonSet = Boolean(process.env.GOOGLE_WORKSPACE_SA_JSON?.trim());
+  const saPathSet = Boolean(process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim());
+  const saSourceLabel = saJsonSet
+    ? "Using GOOGLE_WORKSPACE_SA_JSON (inline JSON)"
+    : saPathSet
+      ? process.env.GOOGLE_WORKSPACE_SA_KEY_PATH!.trim()
+      : "—";
+
   const envVars: EnvVarStatus[] = [
     {
-      name: "GOOGLE_WORKSPACE_SA_KEY_PATH",
-      set: Boolean(process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim()),
-      preview: process.env.GOOGLE_WORKSPACE_SA_KEY_PATH?.trim() || "—",
+      name: "GOOGLE_WORKSPACE_SA_JSON / _KEY_PATH",
+      set: Boolean(saCreds),
+      preview: saSourceLabel,
       required: true,
-      requiredFor: "Path to Workspace Service Account JSON key file (or use _JSON below)",
-    },
-    {
-      name: "GOOGLE_WORKSPACE_SA_JSON",
-      set: Boolean(process.env.GOOGLE_WORKSPACE_SA_JSON?.trim()),
-      preview: process.env.GOOGLE_WORKSPACE_SA_JSON?.trim() ? "SET (inline JSON)" : "—",
-      required: false,
-      requiredFor: "Alternative inline Service Account JSON (great for Docker / server envs)",
+      requiredFor: "Workspace Service Account credential (provide either inline JSON or key path)",
     },
     {
       name: "GOOGLE_WORKSPACE_ADMIN_EMAIL",
@@ -256,11 +258,10 @@ export async function runGoogleWorkspaceDiagnostics() {
       set: Boolean(process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID?.trim()),
       preview: maskValue(process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID?.trim()),
       required: false,
-      requiredFor: "Optional dedicated Workspace Drive folder ID for LMS V2 recordings",
+      requiredFor: "Dedicated Workspace Drive folder ID for LMS V2 recordings",
     },
   ];
 
-  const { creds: saCreds, error: saLoadError } = loadServiceAccountCreds();
   const adminEmail = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
   const workspaceFolderId = (process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID || "").trim();
   const saReady = Boolean(saCreds && adminEmail);
