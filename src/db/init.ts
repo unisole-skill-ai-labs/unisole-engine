@@ -1942,6 +1942,16 @@ export async function initializeDatabase() {
       console.warn("[DB-INIT] Warning initializing analytics tables:", analyticsInitErr);
     }
 
+    // 18b. Fast composite index for Unisole Forms v2 spreadsheet response grid
+    try {
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS "idx_form_responses_form_created"
+          ON "public"."form_responses" ("form_id", "created_at" DESC);
+      `);
+    } catch (formsIdxErr) {
+      console.warn("[DB-INIT] Warning ensuring form_responses index:", formsIdxErr);
+    }
+
     // 19. Seed LMS Demo Data (categories, demo user Aarav Sharma, progress, submissions)
     // Strictly skipped in production to ensure mock data never pollutes live environments
     if (!isProd) {
