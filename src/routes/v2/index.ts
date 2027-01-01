@@ -5,6 +5,7 @@ import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, authMiddleware } from "../../middleware/auth";
 import { getStorageProviderForRecord } from "../../services/file-storage.service";
 import { isAdminUser } from "./authz";
+import { v2AdminTelegramRouter } from "./admin-telegram";
 import { v2BatchesRouter } from "./batches";
 import { v2CommsRouter } from "./comms";
 import { v2MentorsRouter } from "./mentors";
@@ -174,6 +175,7 @@ v2Router.get(
   })
 );
 
+v2Router.use("/admin/telegram", v2AdminTelegramRouter);
 v2Router.use("/mentors", v2MentorsRouter);
 v2Router.use("/batches", v2BatchesRouter);
 v2Router.use("/batches/:batchId", v2OperationsRouter);

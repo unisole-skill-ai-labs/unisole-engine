@@ -1766,7 +1766,9 @@ export async function initializeDatabase() {
 
         ALTER TABLE "public"."batch_messages"
           ADD COLUMN IF NOT EXISTS "delivered_at" timestamp with time zone,
-          ADD COLUMN IF NOT EXISTS "read_at" timestamp with time zone;
+          ADD COLUMN IF NOT EXISTS "read_at" timestamp with time zone,
+          ADD COLUMN IF NOT EXISTS "telegram_message_id" bigint,
+          ADD COLUMN IF NOT EXISTS "delivery_error" text;
         CREATE INDEX IF NOT EXISTS "idx_batch_messages_unread"
           ON "public"."batch_messages" ("batch_id", "student_id", "channel")
           WHERE "read_at" IS NULL;
