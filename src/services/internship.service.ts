@@ -1265,6 +1265,9 @@ export function mapGoogleFormAcademicBranch(raw: string | null | undefined): {
   if (text.includes("b.com") || text.includes("bcom") || text.includes("bba")) {
     return { programId: "prg_bcom", streamId: null };
   }
+  if ((text.includes("b.sc") || text.includes("bsc")) && text.includes("computer science")) {
+    return { programId: "prg_bsc", streamId: "str_bsc_cs" };
+  }
   if (text.includes("bca") || text.includes("computer applications")) {
     return { programId: "prg_bca", streamId: null };
   }
