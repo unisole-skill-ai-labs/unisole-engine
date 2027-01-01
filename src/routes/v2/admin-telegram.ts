@@ -214,6 +214,7 @@ v2AdminTelegramRouter.get(
         telegramUserId: r.telegramUserId || null,
         telegramChatId: r.telegramChatId || null,
         telegramHandle: formatHandle(r.telegramUsername),
+        isTestLearner: Boolean(r.metadata?.isTestLearner),
         verification: normalizeVerification(r.phone || "", telegramVerified, r.metadata),
         unreadCount,
         lastMessageAt: lastMessageAt || "",
