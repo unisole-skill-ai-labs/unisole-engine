@@ -397,6 +397,52 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
     }
   });
 
+  // ── Generate One-Time Deep Link (?start=tg_<hex>, free, no phone match needed) ─
+  app.post("/me/deep-link", async (req: Request, res: Response) => {
+    const auth = extractAuth(req);
+    if (!auth) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    if (!pool) {
+      res.status(503).json({ error: "Telegram alert module is not initialized." });
+      return;
+    }
+    const botUsername = String(config.botUsername || "").trim().replace(/^@/, "");
+    if (!botUsername) {
+      res.status(503).json({ error: "Telegram bot username is not configured." });
+      return;
+    }
+    try {
+      const token = `tg_${crypto.randomBytes(8).toString("hex")}`; // 19 chars (< 64 Telegram limit)
+      const hash = crypto.createHash("sha256").update(token).digest("hex");
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+      await pool.query(
+        `UPDATE public.users
+         SET metadata = jsonb_set(
+               COALESCE(metadata, '{}'::jsonb),
+               '{telegramLinkToken}',
+               $2::jsonb,
+               true
+             ),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [auth.userId, JSON.stringify({ hash, expiresAt })]
+      );
+
+      res.json({
+        ok: true,
+        botUsername,
+        token,
+        expiresAt,
+        telegramUrl: `https://t.me/${botUsername}?start=${token}`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to generate Telegram link." });
+    }
+  });
+
   app.post("/me/unlink", async (req: Request, res: Response) => {
     const auth = extractAuth(req);
     if (!auth) {
@@ -716,12 +762,87 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
 
       bot = new Bot(config.botToken);
 
-      // Minimal personal-DM bot: ONLY /start (link phone) & /unlink. Zero groups, zero clutter!
+      // Minimal personal-DM bot: /start (one-time deep link OR phone fallback) & /unlink.
       bot.command("start", async (ctx) => {
-        if (ctx.chat.type !== "private" || !pool) return;
+        if (ctx.chat.type !== "private" || !pool || !ctx.from) return;
+
+        // 1) One-Time Deep Link (?start=tg_<16hex>) — works for email-only & different-phone learners!
+        const startPayload = String(ctx.match || "").trim();
+        if (/^tg_[a-f0-9]{16}$/i.test(startPayload)) {
+          const hash = crypto
+            .createHash("sha256")
+            .update(startPayload.toLowerCase())
+            .digest("hex");
+          const matchRes = await pool.query<{
+            id: string;
+            name: string;
+            phone: string | null;
+            expires_at: string | null;
+          }>(
+            `SELECT id, name, phone, metadata->'telegramLinkToken'->>'expiresAt' AS expires_at
+             FROM public.users
+             WHERE metadata->'telegramLinkToken'->>'hash' = $1
+             LIMIT 1`,
+            [hash]
+          );
+          const target = matchRes.rows[0];
+          const expMs = target?.expires_at ? Date.parse(target.expires_at) : 0;
+          if (!target || !expMs || Date.now() > expMs) {
+            await ctx.reply(
+              `⚠️ This Telegram link has expired or was already used.\n\nPlease go back to the Unisole LMS portal and tap <b>Connect Telegram</b> again.`,
+              { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
+            );
+            return;
+          }
+
+          const tgId = ctx.from.id;
+          const tgUsername = ctx.from.username ? ctx.from.username.trim() : null;
+          const verification = {
+            method: "deep_link",
+            registeredPhone: target.phone || "",
+            telegramPhone: null,
+            verifiedAt: new Date().toISOString(),
+            verifiedBy: "System (One-Time Deep Link)",
+            reason: null,
+            notes: null,
+            phoneMismatchBypassed: false,
+          };
+
+          // Harmonized uniqueness rule: one Telegram ID -> one LMS account
+          await pool.query(
+            `UPDATE public.users
+             SET telegram_user_id = NULL, telegram_chat_id = NULL, telegram_username = NULL
+             WHERE telegram_user_id = $1 AND id <> $2`,
+            [tgId, target.id]
+          );
+
+          await pool.query(
+            `UPDATE public.users
+             SET telegram_user_id = $2,
+                 telegram_chat_id = $3,
+                 telegram_username = $4,
+                 metadata = jsonb_set(
+                   COALESCE(metadata, '{}'::jsonb) - 'telegramLinkToken',
+                   '{telegramVerification}',
+                   $5::jsonb,
+                   true
+                 ),
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [target.id, tgId, ctx.chat.id, tgUsername, JSON.stringify(verification)]
+          );
+
+          await ctx.reply(
+            `✅ <b>Connected!</b>\n\nHi ${escHtml(target.name)}, your Telegram account is now linked to your Unisole LMS profile.\n\n<i>You'll receive class alerts &amp; updates directly here. No phone match needed.</i>`,
+            { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
+          );
+          return;
+        }
+
+        // 2) Existing flow preserved: already linked check or Share Phone fallback
         const existing = await pool.query(
           `SELECT name FROM public.users WHERE telegram_user_id = $1 LIMIT 1`,
-          [ctx.from?.id]
+          [ctx.from.id]
         );
         if (existing.rows[0]) {
           await ctx.reply(
