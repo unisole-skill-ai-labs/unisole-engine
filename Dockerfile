@@ -20,7 +20,7 @@ COPY src ./src
 # Module sources are needed at build time for their TypeScript contracts (index.d.ts).
 COPY modules ./modules
 
-RUN npm run build -w @unisole/telegram-bot && npm run build
+RUN npm run build
 
 # ---- Runtime stage ----
 FROM node:22-alpine AS runtime
