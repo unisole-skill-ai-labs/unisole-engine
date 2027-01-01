@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { Router, Response } from "express";
@@ -13,8 +14,32 @@ import {
   isStorageStrict,
 } from "../../services/file-storage.service";
 import { logbookService } from "../../services/logbook.service";
+import {
+  DEFAULT_MEET_HOST_POOL,
+  MeetSpaceMeta,
+  createClassMeetSpace,
+  extractMeetCodeFromUrl,
+  isGoogleWorkspaceConfigured,
+  syncMeetSpaceArtifacts,
+} from "../../services/google-workspace.service";
 import { cleanupTempFiles, parseMultipartToTempFiles } from "../../utils/multipart-upload";
 import { STAFF_ROLES, assertBatchAccess, isAdminUser } from "./authz";
+
+function getMeetMetaFromResources(resources: unknown): MeetSpaceMeta | null {
+  if (!Array.isArray(resources)) return null;
+  const hit = resources.find(
+    (r: any) => r && typeof r === "object" && r.type === "GOOGLE_MEET_META"
+  );
+  return (hit as MeetSpaceMeta) || null;
+}
+
+function upsertMeetMetaInResources(resources: unknown, meta: MeetSpaceMeta): unknown[] {
+  const arr = Array.isArray(resources) ? resources : [];
+  const filtered = arr.filter(
+    (r: any) => !(r && typeof r === "object" && r.type === "GOOGLE_MEET_META")
+  );
+  return [...filtered, meta];
+}
 
 export const v2OperationsRouter: Router = Router({ mergeParams: true });
 
@@ -136,6 +161,7 @@ v2OperationsRouter.get(
          l.scheduled_at AS "scheduledAt",
          l.status,
          l.created_at AS "createdAt",
+         l.lesson_resources AS "lessonResources",
          (lt.id IS NOT NULL) AS "hasTranscript",
          LEFT(lt.normalized_text, 220) AS "transcriptSummary"
        FROM public.pathway_courses pc
@@ -162,7 +188,37 @@ v2OperationsRouter.get(
        LIMIT 100`,
       [batch.pathwayId]
     );
-    res.json({ lectures: result.rows });
+    const lectures = result.rows.map((row: any) => {
+      const { lessonResources, ...rest } = row;
+      return {
+        ...rest,
+        meetMeta: getMeetMetaFromResources(lessonResources),
+      };
+    });
+    res.json({ lectures });
+  })
+);
+
+// POST /api/v2/batches/:batchId/lectures/generate-meet — Pre-generate a Google Meet link for the Schedule form
+v2OperationsRouter.post(
+  "/lectures/generate-meet",
+  blockDuringImpersonation("Generate Google Meet link"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    await assertBatchAccess(req.user, req.params.batchId);
+    if (!isGoogleWorkspaceConfigured()) {
+      throw new ValidationError("Google Workspace is not configured on this server.");
+    }
+    const chosenHost =
+      (typeof req.body?.hostEmail === "string" && req.body.hostEmail.trim()) ||
+      process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL ||
+      DEFAULT_MEET_HOST_POOL[0];
+    const meetMeta = await createClassMeetSpace({
+      hostEmail: chosenHost,
+      accessType: "OPEN",
+      autoRecord: true,
+      autoTranscribe: true,
+    });
+    res.json({ meetMeta });
   })
 );
 
@@ -175,7 +231,7 @@ v2OperationsRouter.post(
     const title = String(req.body?.title || "").trim();
     if (!title) throw new ValidationError("Lecture title is required.");
 
-    const rawClassLink = safeHttpUrl(req.body?.classLink || req.body?.meetingLink) || null;
+    let rawClassLink = safeHttpUrl(req.body?.classLink || req.body?.meetingLink) || null;
     const rawUrl = safeHttpUrl(req.body?.videoUrl) || null;
     const description = String(req.body?.description || "").trim() || null;
     const durationMinutes = Math.min(Math.max(Math.round(Number(req.body?.durationMinutes) || 60), 5), 480);
@@ -190,6 +246,35 @@ v2OperationsRouter.post(
     }
     const status = String(req.body?.status || "PUBLISHED").toUpperCase() === "DRAFT" ? "DRAFT" : "PUBLISHED";
 
+    const autoCreateMeet = req.body?.autoCreateMeet !== false;
+    const requestedHost = typeof req.body?.hostEmail === "string" ? req.body.hostEmail.trim() : "";
+    const incomingMeetMeta =
+      req.body?.meetMeta &&
+      typeof req.body.meetMeta === "object" &&
+      req.body.meetMeta.type === "GOOGLE_MEET_META" &&
+      req.body.meetMeta.spaceName
+        ? (req.body.meetMeta as MeetSpaceMeta)
+        : null;
+
+    let meetMeta: MeetSpaceMeta | null = null;
+    if (incomingMeetMeta && (!rawClassLink || rawClassLink === incomingMeetMeta.meetingUri)) {
+      meetMeta = incomingMeetMeta;
+      rawClassLink = incomingMeetMeta.meetingUri;
+    } else if (!rawClassLink && autoCreateMeet) {
+      if (!isGoogleWorkspaceConfigured()) {
+        throw new ValidationError("Google Workspace is not configured on this server.");
+      }
+      const chosenHost = requestedHost || process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || DEFAULT_MEET_HOST_POOL[0];
+      meetMeta = await createClassMeetSpace({
+        hostEmail: chosenHost,
+        accessType: "OPEN",
+        autoRecord: true,
+        autoTranscribe: true,
+      });
+      rawClassLink = meetMeta.meetingUri;
+    }
+
+    const resourcesPayload = meetMeta ? [meetMeta] : [];
     const { pathwayId, name } = await ensureBatchPathwayId(req.params.batchId);
     const moduleId = await ensurePathwayModule(pathwayId, name);
     const lessonId = `les_${crypto.randomBytes(6).toString("hex")}`;
@@ -197,7 +282,7 @@ v2OperationsRouter.post(
     await pool.query(
       `INSERT INTO public.lessons
          (id, title, slug, description, meeting_link, video_url, video_provider, video_status, duration_minutes, scheduled_at, status, is_active, lesson_resources)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, '[]'::jsonb)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12::jsonb)`,
       [
         lessonId,
         title,
@@ -210,6 +295,7 @@ v2OperationsRouter.post(
         durationMinutes,
         scheduledAt,
         status,
+        JSON.stringify(resourcesPayload),
       ]
     );
     await attachLessonToModule(moduleId, lessonId);
@@ -229,8 +315,205 @@ v2OperationsRouter.post(
         status,
         hasTranscript: false,
         transcriptSummary: null,
+        meetMeta,
         createdAt: new Date().toISOString(),
       },
+    });
+  })
+);
+
+// POST /api/v2/batches/:batchId/lectures/:lectureId/sync-meet — Pull recording, transcript & attendance from Meet API v2
+v2OperationsRouter.post(
+  "/lectures/:lectureId/sync-meet",
+  blockDuringImpersonation("Sync Google Meet artifacts"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+    const { lectureId } = req.params;
+    const ownsRes = await pool.query(
+      `SELECT l.id, l.title, l.description, l.duration_minutes, l.meeting_link, l.video_url, l.video_provider, l.video_status, l.scheduled_at, l.status, l.lesson_resources, l.created_at
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       WHERE pc.pathway_id = $1 AND l.id = $2 AND l.is_active = true
+       LIMIT 1`,
+      [batch.pathwayId, lectureId]
+    );
+    const existing = ownsRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+
+    const prevMeta = getMeetMetaFromResources(existing.lesson_resources);
+    const meetingUri = prevMeta?.meetingUri || existing.meeting_link || null;
+    const meetingCode = prevMeta?.meetingCode || extractMeetCodeFromUrl(meetingUri);
+    const hostEmail =
+      (typeof req.body?.hostEmail === "string" && req.body.hostEmail.trim()) ||
+      prevMeta?.hostEmail ||
+      process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL ||
+      DEFAULT_MEET_HOST_POOL[0];
+
+    if (!prevMeta?.spaceName && !meetingCode) {
+      throw new ValidationError("No Google Meet link or space is attached to this lecture.");
+    }
+
+    const sync = await syncMeetSpaceArtifacts({
+      spaceName: prevMeta?.spaceName || null,
+      meetingCode,
+      meetingUri,
+      hostEmail,
+    });
+
+    const nextMeta: MeetSpaceMeta = {
+      type: "GOOGLE_MEET_META",
+      spaceName: sync.spaceName,
+      meetingUri: meetingUri || (meetingCode ? `https://meet.google.com/${meetingCode}` : ""),
+      meetingCode,
+      hostEmail: sync.hostEmail,
+      accessType: prevMeta?.accessType || "OPEN",
+      autoRecord: prevMeta?.autoRecord ?? true,
+      autoTranscribe: prevMeta?.autoTranscribe ?? true,
+      conferenceRecordId: sync.conferenceRecordId,
+      conferenceCount: sync.conferenceCount,
+      recordingState: sync.recordingState,
+      recordingUrl: sync.recordingUrl,
+      transcriptState: sync.transcriptState,
+      transcriptUrl: sync.transcriptUrl,
+      participants: sync.participants,
+      lastSyncedAt: sync.lastSyncedAt,
+    };
+
+    const nextResources = upsertMeetMetaInResources(existing.lesson_resources, nextMeta);
+    const nextVideoUrl = sync.recordingUrl || existing.video_url || null;
+    const nextVideoProvider = sync.recordingUrl ? "GOOGLE_DRIVE" : existing.video_provider || "PENDING";
+    const nextVideoStatus = sync.recordingUrl ? "READY" : existing.video_status || "PENDING";
+
+    const upd = await pool.query(
+      `UPDATE public.lessons
+       SET video_url = $1,
+           video_provider = $2,
+           video_status = $3,
+           lesson_resources = $4::jsonb,
+           video_updated_at = CASE WHEN $5::text IS NOT NULL THEN NOW() ELSE video_updated_at END,
+           updated_at = NOW()
+       WHERE id = $6
+       RETURNING
+         id,
+         title,
+         'LECTURE' AS type,
+         description,
+         COALESCE(duration_minutes, 0) * 60 AS "durationSeconds",
+         duration_minutes AS "durationMinutes",
+         meeting_link AS "classLink",
+         video_url AS "videoUrl",
+         video_status AS "videoStatus",
+         scheduled_at AS "scheduledAt",
+         status,
+         created_at AS "createdAt"`,
+      [
+        nextVideoUrl,
+        nextVideoProvider,
+        nextVideoStatus,
+        JSON.stringify(nextResources),
+        sync.recordingUrl,
+        lectureId,
+      ]
+    );
+
+    res.json({
+      synced: true,
+      lecture: { ...upd.rows[0], meetMeta: nextMeta },
+      meetSync: sync,
+    });
+  })
+);
+
+// Cooldown guard so repeated Join clicks don't spawn duplicate bot browsers for the same lecture
+const recentBotTriggers = new Map<string, number>();
+const BOT_TRIGGER_COOLDOWN_MS = 3 * 60 * 1000;
+
+// POST /api/v2/batches/:batchId/lectures/:lectureId/trigger-bot — Spawn Host-Trigger Bot (Join -> Trigger -> Leave)
+v2OperationsRouter.post(
+  "/lectures/:lectureId/trigger-bot",
+  blockDuringImpersonation("Trigger Google Meet host bot"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await assertBatchAccess(req.user, req.params.batchId);
+    if (!batch.pathwayId) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+    const { lectureId } = req.params;
+    const ownsRes = await pool.query(
+      `SELECT l.id, l.meeting_link, l.lesson_resources
+       FROM public.pathway_courses pc
+       JOIN public.course_modules cm ON cm.course_id = pc.course_id
+       JOIN public.module_lessons ml ON ml.module_id = cm.module_id
+       JOIN public.lessons l ON l.id = ml.lesson_id
+       WHERE pc.pathway_id = $1 AND l.id = $2 AND l.is_active = true
+       LIMIT 1`,
+      [batch.pathwayId, lectureId]
+    );
+    const existing = ownsRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError("Lecture not found in this batch.");
+    }
+
+    const prevMeta = getMeetMetaFromResources(existing.lesson_resources);
+    const meetUrl = prevMeta?.meetingUri || existing.meeting_link || "";
+    if (!/^https:\/\/meet\.google\.com\//i.test(meetUrl)) {
+      throw new ValidationError("No valid Google Meet URL found for this lecture.");
+    }
+
+    const force = req.body?.force === true;
+    const lastTriggeredAt = recentBotTriggers.get(lectureId) || 0;
+    if (!force && Date.now() - lastTriggeredAt < BOT_TRIGGER_COOLDOWN_MS) {
+      return res.json({
+        triggered: false,
+        skipped: true,
+        meetUrl,
+        message: "Host bot was already triggered recently for this lecture.",
+      });
+    }
+
+    const staySec = Math.min(Math.max(Math.round(Number(req.body?.staySec) || 15), 5), 120);
+    const headless = req.body?.headless === false ? "false" : "true";
+    const profileDir =
+      process.env.MEET_BOT_PROFILE_DIR ||
+      (process.platform === "win32"
+        ? "C:/secrets/gws-bot-profile"
+        : path.resolve(process.cwd(), ".secrets/gws-bot-profile"));
+
+    if (!fs.existsSync(profileDir)) {
+      throw new ValidationError(
+        `Bot Chrome profile not found at ${profileDir}. Run "npm run meet:bot:login" once to sign in to ajay.mokta@unisole.org.`
+      );
+    }
+
+    recentBotTriggers.set(lectureId, Date.now());
+
+    const scriptPath = path.resolve(process.cwd(), "src/scripts/meet-host-bot.ts");
+    const npxBin = process.platform === "win32" ? "npx.cmd" : "npx";
+    const child = spawn(
+      npxBin,
+      ["tsx", scriptPath, `--url=${meetUrl}`, `--stay=${staySec}`, `--headless=${headless}`],
+      {
+        cwd: process.cwd(),
+        detached: true,
+        stdio: "ignore",
+        shell: process.platform === "win32",
+      }
+    );
+    child.unref();
+
+    res.json({
+      triggered: true,
+      pid: child.pid || null,
+      meetUrl,
+      staySec,
+      headless: headless === "true",
+      message: "Host bot auto-joining in background (Join -> Trigger Recording -> Leave).",
     });
   })
 );
