@@ -844,3 +844,197 @@ export async function testCreateMeetSpace(options?: {
     space: res.data,
   };
 }
+
+export const DEFAULT_MEET_HOST_POOL = [
+  "ajay.mokta@unisole.org",
+  "contact@unisole.org",
+] as const;
+
+export function isGoogleWorkspaceConfigured(): boolean {
+  const { creds } = loadServiceAccountCreds();
+  const adminEmail = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  return Boolean(creds && adminEmail);
+}
+
+export function extractMeetCodeFromUrl(url?: string | null): string | null {
+  if (!url) return null;
+  const m = String(url).match(/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+export interface MeetSpaceMeta {
+  type: "GOOGLE_MEET_META";
+  spaceName: string;
+  meetingUri: string;
+  meetingCode: string | null;
+  hostEmail: string;
+  accessType: "OPEN" | "TRUSTED" | "RESTRICTED";
+  autoRecord: boolean;
+  autoTranscribe: boolean;
+  conferenceRecordId?: string | null;
+  conferenceCount?: number;
+  recordingState?: string | null;
+  recordingUrl?: string | null;
+  transcriptState?: string | null;
+  transcriptUrl?: string | null;
+  participants?: Array<{
+    displayName: string;
+    user?: string | null;
+    earliestStartTime?: string | null;
+    latestEndTime?: string | null;
+  }>;
+  lastSyncedAt?: string | null;
+}
+
+export async function createClassMeetSpace(options?: {
+  hostEmail?: string;
+  accessType?: "OPEN" | "TRUSTED" | "RESTRICTED";
+  autoRecord?: boolean;
+  autoTranscribe?: boolean;
+}): Promise<MeetSpaceMeta> {
+  const result = await testCreateMeetSpace(options);
+  const space = result.space;
+  if (!space?.name || !space?.meetingUri) {
+    throw new Error("Google Meet API did not return a valid space name or meetingUri.");
+  }
+  return {
+    type: "GOOGLE_MEET_META",
+    spaceName: space.name,
+    meetingUri: space.meetingUri,
+    meetingCode: space.meetingCode || extractMeetCodeFromUrl(space.meetingUri),
+    hostEmail: result.impersonatedHost,
+    accessType: options?.accessType || "OPEN",
+    autoRecord: options?.autoRecord !== false,
+    autoTranscribe: options?.autoTranscribe !== false,
+    conferenceRecordId: null,
+    conferenceCount: 0,
+    recordingState: null,
+    recordingUrl: null,
+    transcriptState: null,
+    transcriptUrl: null,
+    participants: [],
+    lastSyncedAt: null,
+  };
+}
+
+export async function syncMeetSpaceArtifacts(params: {
+  spaceName?: string | null;
+  meetingCode?: string | null;
+  meetingUri?: string | null;
+  hostEmail?: string | null;
+}) {
+  const { creds, error } = loadServiceAccountCreds();
+  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const hostEmail = (params.hostEmail || defaultAdmin || "").trim();
+  if (!creds || !hostEmail) {
+    throw new Error(
+      error ||
+        "Workspace Service Account not configured. Set GOOGLE_WORKSPACE_SA_JSON (or _KEY_PATH) and GOOGLE_WORKSPACE_ADMIN_EMAIL."
+    );
+  }
+
+  const jwt = getServiceAccountJwt(creds, hostEmail, [
+    "https://www.googleapis.com/auth/meetings.space.readonly",
+  ]);
+  const meet = google.meet({ version: "v2", auth: jwt });
+
+  let spaceName = (params.spaceName || "").trim();
+  const meetingCode = (params.meetingCode || extractMeetCodeFromUrl(params.meetingUri) || "").trim();
+  if (!spaceName && meetingCode) {
+    const s = await meet.spaces.get({ name: `spaces/${meetingCode}` });
+    spaceName = s.data.name || "";
+  }
+  if (!spaceName) {
+    throw new Error("No Google Meet space name or meeting code found for this lecture.");
+  }
+
+  const crRes = await meet.conferenceRecords.list({
+    filter: `space.name = "${spaceName}"`,
+    pageSize: 20,
+  });
+  const records = (crRes.data.conferenceRecords || []).sort((a, b) => {
+    const ta = a.startTime ? new Date(a.startTime).getTime() : 0;
+    const tb = b.startTime ? new Date(b.startTime).getTime() : 0;
+    return tb - ta;
+  });
+
+  if (records.length === 0) {
+    return {
+      spaceName,
+      hostEmail,
+      conferenceCount: 0,
+      conferenceRecordId: null,
+      recordingState: null,
+      recordingUrl: null,
+      transcriptState: null,
+      transcriptUrl: null,
+      participants: [],
+      lastSyncedAt: new Date().toISOString(),
+    };
+  }
+
+  // Pick the latest conference record that has recordings/transcripts, else the most recent one
+  let chosen = records[0];
+  let chosenRecordings: any[] = [];
+  let chosenTranscripts: any[] = [];
+  let chosenParticipants: any[] = [];
+
+  for (const r of records) {
+    if (!r.name) continue;
+    const [recRes, trRes, partRes] = await Promise.all([
+      meet.conferenceRecords.recordings.list({ parent: r.name }).catch(() => ({ data: { recordings: [] } })),
+      meet.conferenceRecords.transcripts.list({ parent: r.name }).catch(() => ({ data: { transcripts: [] } })),
+      meet.conferenceRecords.participants.list({ parent: r.name }).catch(() => ({ data: { participants: [] } })),
+    ]);
+    const recs = recRes.data.recordings || [];
+    const trs = trRes.data.transcripts || [];
+    const parts = partRes.data.participants || [];
+    if (recs.length > 0 || trs.length > 0) {
+      chosen = r;
+      chosenRecordings = recs;
+      chosenTranscripts = trs;
+      chosenParticipants = parts;
+      break;
+    }
+    if (r === records[0]) {
+      chosenParticipants = parts;
+    }
+  }
+
+  const latestRec = chosenRecordings[0] || null;
+  const latestTr = chosenTranscripts[0] || null;
+  const recordingUrl =
+    latestRec?.driveDestination?.exportUri ||
+    (latestRec?.driveDestination?.file
+      ? `https://drive.google.com/file/d/${latestRec.driveDestination.file}/view`
+      : null);
+  const transcriptUrl =
+    latestTr?.docsDestination?.exportUri ||
+    (latestTr?.docsDestination?.document
+      ? `https://docs.google.com/document/d/${latestTr.docsDestination.document}/edit`
+      : null);
+
+  const participants = chosenParticipants.map((p) => ({
+    displayName:
+      p.signedinUser?.displayName ||
+      p.anonymousUser?.displayName ||
+      p.phoneUser?.displayName ||
+      "Guest",
+    user: p.signedinUser?.user || null,
+    earliestStartTime: p.earliestStartTime || null,
+    latestEndTime: p.latestEndTime || null,
+  }));
+
+  return {
+    spaceName,
+    hostEmail,
+    conferenceCount: records.length,
+    conferenceRecordId: chosen.name || null,
+    recordingState: latestRec?.state || null,
+    recordingUrl,
+    transcriptState: latestTr?.state || null,
+    transcriptUrl,
+    participants,
+    lastSyncedAt: new Date().toISOString(),
+  };
+}

@@ -1,3 +1,6 @@
+import fs from "fs";
+import path from "path";
+import { execFile } from "child_process";
 import { Router, Request, Response, NextFunction } from "express";
 import { authMiddleware, requireRole } from "../middleware/auth";
 import {
@@ -7,6 +10,44 @@ import {
 } from "../services/google-workspace.service";
 
 export const googleWorkspaceRouter: Router = Router();
+
+interface BotHealthState {
+  status: "LIVE" | "EXPIRED" | "NO_PROFILE" | "NOT_CHECKED" | "ERROR";
+  ok: boolean;
+  checkedAt: string | null;
+  message: string;
+  profileExists: boolean;
+  profileDir: string;
+}
+
+function getBotProfileDir(): string {
+  return (
+    process.env.MEET_BOT_PROFILE_DIR ||
+    (process.platform === "win32"
+      ? "C:/secrets/gws-bot-profile"
+      : path.resolve(process.cwd(), ".secrets/gws-bot-profile"))
+  );
+}
+
+let lastBotHealth: BotHealthState | null = null;
+
+function buildDefaultBotStatus(): BotHealthState {
+  const profileDir = getBotProfileDir();
+  const profileExists = fs.existsSync(profileDir);
+  if (lastBotHealth) {
+    return { ...lastBotHealth, profileExists, profileDir };
+  }
+  return {
+    status: profileExists ? "NOT_CHECKED" : "NO_PROFILE",
+    ok: false,
+    checkedAt: null,
+    message: profileExists
+      ? "Profile found. Click 'Check Bot Login' to verify the session is live."
+      : "Bot Chrome profile not found on this server. Run npm run meet:bot:login once.",
+    profileExists,
+    profileDir,
+  };
+}
 
 // Restrict diagnostics to authenticated Admin / Super Admin users in staging/production.
 // In local/dev environments, allow direct testing without requiring login.
@@ -42,6 +83,65 @@ googleWorkspaceRouter.get("/users", async (_req, res) => {
       status: "error",
       message: err?.message || "Failed to list Workspace users",
     });
+  }
+});
+
+googleWorkspaceRouter.get("/bot-status", (_req, res) => {
+  res.json({ status: "ok", bot: buildDefaultBotStatus() });
+});
+
+googleWorkspaceRouter.post("/bot-check", async (_req, res) => {
+  const profileDir = getBotProfileDir();
+  const profileExists = fs.existsSync(profileDir);
+  if (!profileExists) {
+    lastBotHealth = {
+      status: "NO_PROFILE",
+      ok: false,
+      checkedAt: new Date().toISOString(),
+      message: "Bot Chrome profile not found on this server. Run npm run meet:bot:login once.",
+      profileExists: false,
+      profileDir,
+    };
+    return res.json({ status: "ok", bot: lastBotHealth });
+  }
+
+  const scriptPath = path.resolve(process.cwd(), "src/scripts/meet-host-bot.ts");
+  const npxBin = process.platform === "win32" ? "npx.cmd" : "npx";
+
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      execFile(
+        npxBin,
+        ["tsx", scriptPath, "--check-login"],
+        { cwd: process.cwd(), timeout: 45000, shell: process.platform === "win32" },
+        (err, stdout, stderr) => {
+          if (stdout && stdout.trim()) return resolve(stdout);
+          if (err) return reject(new Error(stderr?.trim() || err.message));
+          resolve("");
+        }
+      );
+    });
+    const lastLine = out.trim().split(/\r?\n/).filter(Boolean).pop() || "{}";
+    const parsed = JSON.parse(lastLine);
+    lastBotHealth = {
+      status: parsed.status || (parsed.ok ? "LIVE" : "EXPIRED"),
+      ok: Boolean(parsed.ok),
+      checkedAt: parsed.checkedAt || new Date().toISOString(),
+      message: parsed.message || (parsed.ok ? "Session is live." : "Session expired."),
+      profileExists: true,
+      profileDir,
+    };
+    res.json({ status: "ok", bot: lastBotHealth });
+  } catch (err: any) {
+    lastBotHealth = {
+      status: "ERROR",
+      ok: false,
+      checkedAt: new Date().toISOString(),
+      message: err?.message || "Failed to run bot health check.",
+      profileExists: true,
+      profileDir,
+    };
+    res.json({ status: "ok", bot: lastBotHealth });
   }
 });
 
