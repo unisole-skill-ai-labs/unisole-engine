@@ -411,12 +411,12 @@ export function startAnalyticsScheduler(): () => void {
     });
   }, 45 * 1000);
 
-  // Refresh today's rollup every 15 minutes
+  // Refresh today's rollup every 5 minutes so admin analytics stays fresh automatically
   const rollupTimer = setInterval(() => {
     void runAnalyticsRollupForDate().catch((err) => {
       console.warn("[Analytics] Periodic rollup error:", err?.message || err);
     });
-  }, 15 * 60 * 1000);
+  }, 5 * 60 * 1000);
 
   // Partition ensure + yesterday rollup + retention prune every 6 hours
   const maintenanceTimer = setInterval(() => {
@@ -458,7 +458,21 @@ export async function getAdminAnalyticsOverview(params: {
   const deviceRoleClause = roleFilter ? `AND user_role = $2` : "";
   if (roleFilter) deviceParams.push(roleFilter);
 
-  const [kpiRes, seriesRes, topEventsRes, deviceRes, osRes, browserRes, batchListRes] =
+  const [
+    kpiRes,
+    seriesRes,
+    topEventsRes,
+    deviceRes,
+    osRes,
+    browserRes,
+    batchListRes,
+    lastRollupRes,
+    durationRes,
+    stickinessRes,
+    funnelRes,
+    hourlyRes,
+    topPagesRes,
+  ] =
     await Promise.all([
       pool.query<any>(
         `SELECT
@@ -543,9 +557,105 @@ export async function getAdminAnalyticsOverview(params: {
       pool.query<{ id: string; name: string }>(
         `SELECT id, name FROM public.internship_batches WHERE status != 'ARCHIVED' ORDER BY name ASC LIMIT 100`
       ),
+      pool.query<{ lastRollupAt: string | null }>(
+        `SELECT MAX(updated_at)::text AS "lastRollupAt" FROM public.analytics_daily_metrics`
+      ),
+      // Session duration / Time spent on website (capped at 4h to avoid idle tab skew)
+      pool.query<any>(
+        `WITH scoped AS (
+           SELECT
+             LEAST(14400, GREATEST(0, EXTRACT(EPOCH FROM (last_seen_at - started_at))))::float AS dur_sec
+           FROM public.analytics_sessions
+           WHERE started_at >= $1::date::timestamptz
+             AND is_impersonation = false
+             ${roleFilter ? `AND user_role = $2` : ""}
+         )
+         SELECT
+           COALESCE(AVG(dur_sec), 0)::float AS "avgDurationSec",
+           COALESCE(SUM(dur_sec), 0)::float AS "totalDurationSec",
+           COUNT(*) FILTER (WHERE dur_sec < 60)::int AS "bUnder1m",
+           COUNT(*) FILTER (WHERE dur_sec >= 60 AND dur_sec < 300)::int AS "b1to5m",
+           COUNT(*) FILTER (WHERE dur_sec >= 300 AND dur_sec < 900)::int AS "b5to15m",
+           COUNT(*) FILTER (WHERE dur_sec >= 900 AND dur_sec < 1800)::int AS "b15to30m",
+           COUNT(*) FILTER (WHERE dur_sec >= 1800)::int AS "bOver30m"
+         FROM scoped`,
+        deviceParams
+      ),
+      // Stickiness: DAU / WAU / MAU from daily user summary
+      pool.query<any>(
+        `SELECT
+           COALESCE(COUNT(DISTINCT user_id) FILTER (WHERE metric_date >= (CURRENT_DATE - INTERVAL '1 day')::date), 0)::int AS dau,
+           COALESCE(COUNT(DISTINCT user_id) FILTER (WHERE metric_date >= (CURRENT_DATE - INTERVAL '6 days')::date), 0)::int AS wau,
+           COALESCE(COUNT(DISTINCT user_id) FILTER (WHERE metric_date >= (CURRENT_DATE - INTERVAL '29 days')::date), 0)::int AS mau
+         FROM public.analytics_daily_user_summary
+         WHERE ($1 = '${ANALYTICS_ALL_BATCH}' OR batch_id = $1)
+           ${roleFilter ? `AND user_role = $2` : ""}`,
+        roleFilter ? [batchKey, roleFilter] : [batchKey]
+      ),
+      // Mixpanel-style conversion funnel across users in window
+      pool.query<any>(
+        `WITH user_flags AS (
+           SELECT
+             user_id,
+             COUNT(DISTINCT metric_date)::int AS active_days,
+             SUM(login_count)::int AS logins,
+             SUM(page_view_count)::int AS views,
+             SUM(activity_count)::int AS actions
+           FROM public.analytics_daily_user_summary
+           WHERE metric_date >= $1::date
+             AND ($2 = '${ANALYTICS_ALL_BATCH}' OR batch_id = $2)
+             ${roleClause}
+           GROUP BY user_id
+         )
+         SELECT
+           COUNT(*)::int AS "stepActive",
+           COUNT(*) FILTER (WHERE logins > 0 OR views >= 2)::int AS "stepExplored",
+           COUNT(*) FILTER (WHERE actions > 0)::int AS "stepEngaged",
+           COUNT(*) FILTER (WHERE active_days >= 2)::int AS "stepRetained"
+         FROM user_flags`,
+        baseParams
+      ),
+      // Peak usage hours (IST)
+      pool.query<any>(
+        `SELECT
+           EXTRACT(HOUR FROM (occurred_at AT TIME ZONE 'Asia/Kolkata'))::int AS hour,
+           COUNT(*)::int AS events,
+           COUNT(DISTINCT user_id)::int AS users
+         FROM public.analytics_events
+         WHERE occurred_at >= $1::date::timestamptz
+           AND is_impersonation = false
+           ${roleFilter ? `AND user_role = $2` : ""}
+         GROUP BY hour
+         ORDER BY hour ASC`,
+        deviceParams
+      ),
+      // Top routes / pages
+      pool.query<any>(
+        `SELECT
+           COALESCE(NULLIF(SPLIT_PART(route_path, '?', 1), ''), '/') AS path,
+           COUNT(*)::int AS views,
+           COUNT(DISTINCT user_id)::int AS users
+         FROM public.analytics_events
+         WHERE occurred_at >= $1::date::timestamptz
+           AND is_impersonation = false
+           AND event_name = 'page_view'
+           ${roleFilter ? `AND user_role = $2` : ""}
+         GROUP BY path
+         ORDER BY views DESC
+         LIMIT 8`,
+        deviceParams
+      ),
     ]);
 
   const k = kpiRes.rows[0] || {};
+  const dur = durationRes.rows[0] || {};
+  const stick = stickinessRes.rows[0] || {};
+  const fun = funnelRes.rows[0] || {};
+  const dau = Number(stick.dau || 0);
+  const wau = Number(stick.wau || 0);
+  const mau = Number(stick.mau || 0);
+  const avgSessionDurationSec = Math.round(Number(dur.avgDurationSec || 0));
+  const totalEngagementMinutes = Math.round(Number(dur.totalDurationSec || 0) / 60);
   const totalEvents =
     (k.totalPageViews || 0) + (k.totalClicks || 0) + (k.totalActivities || 0);
   const avgEventsPerActiveUser =
@@ -567,7 +677,28 @@ export async function getAdminAnalyticsOverview(params: {
       totalActivities: k.totalActivities || 0,
       totalEvents,
       avgEventsPerActiveUser,
+      avgSessionDurationSec,
+      totalEngagementMinutes,
+      dau,
+      wau,
+      mau,
+      stickinessPct: mau > 0 ? Math.round((dau / mau) * 100) : 0,
     },
+    funnel: [
+      { key: "active", label: "Active Users", users: Number(fun.stepActive || 0) },
+      { key: "explored", label: "Explored LMS (2+ views / Login)", users: Number(fun.stepExplored || 0) },
+      { key: "engaged", label: "Completed Learning / Ops Action", users: Number(fun.stepEngaged || 0) },
+      { key: "retained", label: "Returned (2+ Active Days)", users: Number(fun.stepRetained || 0) },
+    ],
+    durationBuckets: [
+      { label: "< 1m", sessions: Number(dur.bUnder1m || 0) },
+      { label: "1–5m", sessions: Number(dur.b1to5m || 0) },
+      { label: "5–15m", sessions: Number(dur.b5to15m || 0) },
+      { label: "15–30m", sessions: Number(dur.b15to30m || 0) },
+      { label: "30m+", sessions: Number(dur.bOver30m || 0) },
+    ],
+    hourlyActivity: hourlyRes.rows,
+    topPages: topPagesRes.rows,
     dailySeries: seriesRes.rows,
     topEvents: topEventsRes.rows,
     devices: {
@@ -576,6 +707,8 @@ export async function getAdminAnalyticsOverview(params: {
       byBrowser: browserRes.rows,
     },
     batches: batchListRes.rows,
+    lastRollupAt: lastRollupRes.rows[0]?.lastRollupAt || null,
+    fetchedAt: new Date().toISOString(),
   };
 }
 
