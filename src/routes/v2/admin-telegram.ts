@@ -191,7 +191,12 @@ v2AdminTelegramRouter.get(
     const allThreads = learnersRes.rows.map((r: any) => {
       const telegramVerified = Boolean(r.telegramUserId && r.telegramChatId);
       const msgs = messagesByStudent.get(r.studentId) || [];
-      const unreadCount = msgs.filter((m) => m.senderRole === "STUDENT" && !m.readAt).length;
+      const unreadCount = msgs.filter(
+        (m) =>
+          m.senderRole === "STUDENT" &&
+          !m.readAt &&
+          String(m.channel || "").toUpperCase() !== "MENTOR"
+      ).length;
       const lastMessageAt = msgs.length > 0 ? String(msgs[msgs.length - 1].sentAt || "") : "";
 
       return {
@@ -462,6 +467,7 @@ v2AdminTelegramRouter.post(
            delivered_at = COALESCE(delivered_at, NOW())
        WHERE student_id = $1
          AND UPPER(sender_role) = 'STUDENT'
+         AND UPPER(channel) IN ('TELEGRAM', 'ADMIN')
          AND read_at IS NULL`,
       [studentId]
     );
