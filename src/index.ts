@@ -30,6 +30,7 @@ import { initializeDatabase } from "./db/init";
 import { startDeadlineNotificationScheduler } from "./services/notifications.service";
 import { markStaleProcessingGenerationsFailed } from "./services/ai-generation.service";
 import { paymentsService } from "./services/payments.service";
+import { startAnalyticsScheduler } from "./services/analytics.service";
 import path from "path";
 import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -223,10 +224,14 @@ async function bootstrap() {
     void paymentsService.sweepPendingGatewayPayments().catch(() => {});
   }, 30 * 1000);
 
+  // In-house analytics partition ensure, daily rollup & retention scheduler
+  const stopAnalyticsScheduler = startAnalyticsScheduler();
+
   const shutdown = async (signal: string) => {
     console.log(`[SHUTDOWN] Received ${signal}. Closing HTTP server and DB pool...`);
     clearInterval(paymentSweeperTimer);
     clearTimeout(initialSweepTimeout);
+    stopAnalyticsScheduler();
     stopModulesRealtime();
     server.close(async () => {
       await shutdownModules();
