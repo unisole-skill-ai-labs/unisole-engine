@@ -13,6 +13,7 @@ import { v2FormsAdminRouter, v2FormsPublicRouter } from "./forms";
 import { v2MentorsRouter } from "./mentors";
 import { v2OperationsRouter } from "./operations";
 import { v2StudentRouter } from "./student";
+import { v2TeamTasksRouter } from "./team-tasks";
 
 export const v2Router: Router = Router();
 
@@ -181,6 +182,7 @@ v2Router.get(
 );
 
 v2Router.use("/admin/telegram", v2AdminTelegramRouter);
+v2Router.use("/admin/team-tasks", v2TeamTasksRouter);
 v2Router.use("/analytics", v2AnalyticsRouter);
 v2Router.use("/forms", v2FormsAdminRouter);
 v2Router.use("/mentors", v2MentorsRouter);
