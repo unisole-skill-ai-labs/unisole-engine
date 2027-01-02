@@ -854,12 +854,12 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
         };
 
         const sentDeepLinkReply = await ctx.reply(
-            `✅ <b>Connected!</b>\n\nHi <b>${escHtml(target.name)}</b>,\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
+            `✅ <b>Connected!</b>\n\nHi <b>${escHtml(target.name)}</b>, your Telegram is now connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
             { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
           );
           await persistBotMsg(
             target.id,
-            `Connected!\nHi ${target.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+            `Connected!\nHi ${target.name}, your Telegram is now connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
             sentDeepLinkReply?.message_id
           );
           return;
@@ -873,7 +873,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
         if (existing.rows[0]) {
           const linkedUser = existing.rows[0];
           const sentAlready = await ctx.reply(
-            `Hi <b>${escHtml(linkedUser.name)}</b>,\n\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
+            `✅ <b>Connected!</b>\n\nHi <b>${escHtml(linkedUser.name)}</b>, your Telegram is connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
             { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
           );
           try {
@@ -892,7 +892,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
                   botMsgId,
                   batchId,
                   linkedUser.id,
-                  `Hi ${linkedUser.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+                  `Connected!\nHi ${linkedUser.name}, your Telegram is connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
                   sentAlready?.message_id || null,
                 ]
               );
@@ -960,7 +960,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
         );
 
         const sentContactConnected = await ctx.reply(
-          `✅ <b>Connected!</b>\n\nHi <b>${escHtml(user.name)}</b>,\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
+          `✅ <b>Connected!</b>\n\nHi <b>${escHtml(user.name)}</b>, your Telegram is now connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
           { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
         );
         try {
@@ -979,7 +979,7 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
                 botMsgId,
                 batchId,
                 user.id,
-                `Connected!\nHi ${user.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+                `Connected!\nHi ${user.name}, your Telegram is now connected to Unisole LMS.\nYou'll receive class alerts and important announcements here.`,
                 sentContactConnected?.message_id || null,
               ]
             );
