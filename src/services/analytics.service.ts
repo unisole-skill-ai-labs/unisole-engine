@@ -777,6 +777,25 @@ export async function getAdminAnalyticsUsers(params: {
        FROM public.analytics_daily_user_summary
        WHERE metric_date >= $1::date
        GROUP BY user_id
+     ),
+     api_agg AS (
+       SELECT
+         user_id,
+         COUNT(*)::int AS "apiCallCount",
+         COUNT(*) FILTER (WHERE is_error = true)::int AS "apiErrorCount",
+         MAX(occurred_at) AS "lastApiAt"
+       FROM public.telemetry_api_logs
+       WHERE occurred_at >= $1::date::timestamptz AND user_id IS NOT NULL
+       GROUP BY user_id
+     ),
+     err_agg AS (
+       SELECT
+         user_id,
+         COUNT(*)::int AS "errorCount",
+         MAX(occurred_at) AS "lastErrAt"
+       FROM public.telemetry_errors
+       WHERE occurred_at >= $1::date::timestamptz AND user_id IS NOT NULL
+       GROUP BY user_id
      )
      SELECT
        u.id AS "userId",
@@ -789,7 +808,10 @@ export async function getAdminAnalyticsUsers(params: {
        COALESCE(agg."pageViewCount", 0) AS "pageViewCount",
        COALESCE(agg."clickCount", 0) AS "clickCount",
        COALESCE(agg."activityCount", 0) AS "activityCount",
-       COALESCE(agg."lastSeenAt", sess.last_seen_at) AS "lastSeenAt",
+       COALESCE(api_agg."apiCallCount", 0) AS "apiCallCount",
+       COALESCE(api_agg."apiErrorCount", 0) AS "apiErrorCount",
+       COALESCE(err_agg."errorCount", 0) AS "errorCount",
+       GREATEST(agg."lastSeenAt", sess.last_seen_at, api_agg."lastApiAt", err_agg."lastErrAt") AS "lastSeenAt",
        sess.device_type AS "lastDeviceType",
        sess.os AS "lastOs",
        sess.browser AS "lastBrowser",
@@ -797,6 +819,8 @@ export async function getAdminAnalyticsUsers(params: {
        sess.ip AS "lastIp"
      FROM public.users u
      LEFT JOIN agg ON agg.user_id = u.id
+     LEFT JOIN api_agg ON api_agg.user_id = u.id
+     LEFT JOIN err_agg ON err_agg.user_id = u.id
      LEFT JOIN LATERAL (
        SELECT device_type, os, browser, screen_size, ip, last_seen_at
        FROM public.analytics_sessions s
@@ -805,7 +829,8 @@ export async function getAdminAnalyticsUsers(params: {
        LIMIT 1
      ) sess ON true
      WHERE ${conditions.join(" AND ")}
-     ORDER BY COALESCE(agg."lastSeenAt", sess.last_seen_at) DESC NULLS LAST,
+     ORDER BY GREATEST(agg."lastSeenAt", sess.last_seen_at, api_agg."lastApiAt", err_agg."lastErrAt") DESC NULLS LAST,
+              COALESCE(err_agg."errorCount", 0) DESC,
               COALESCE(agg."activityCount", 0) DESC,
               u.name ASC
      LIMIT $${limitParam} OFFSET $${offsetParam}`,
