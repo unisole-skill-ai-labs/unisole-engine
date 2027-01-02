@@ -18,9 +18,11 @@ import {
   DEFAULT_MEET_HOST_POOL,
   MeetSpaceMeta,
   createClassMeetSpace,
+  extractDriveFileId,
   extractMeetCodeFromUrl,
   isGoogleWorkspaceConfigured,
   syncMeetSpaceArtifacts,
+  trashDriveFile,
 } from "../../services/google-workspace.service";
 import { cleanupTempFiles, parseMultipartToTempFiles } from "../../utils/multipart-upload";
 import { STAFF_ROLES, assertBatchAccess, isAdminUser } from "./authz";
@@ -704,10 +706,23 @@ v2OperationsRouter.delete(
            JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
            WHERE ml.lesson_id = l.id AND pc.pathway_id = $2
          )
-       RETURNING l.id`,
+       RETURNING l.id, l.video_url, l.lesson_resources`,
       [req.params.lectureId, batch.pathwayId]
     );
-    if (!upd.rows[0]) throw new NotFoundError("Lecture not found in this batch.");
+    const deleted = upd.rows[0];
+    if (!deleted) throw new NotFoundError("Lecture not found in this batch.");
+
+    // Safely move linked Drive recording/transcript to Drive Trash (30-day recovery window)
+    const meta = getMeetMetaFromResources(deleted.lesson_resources);
+    const recId = extractDriveFileId(meta?.recordingUrl || deleted.video_url);
+    const trId = extractDriveFileId(meta?.transcriptUrl);
+    if (recId) {
+      void trashDriveFile(recId, meta?.hostEmail).catch(() => {});
+    }
+    if (trId) {
+      void trashDriveFile(trId, meta?.hostEmail).catch(() => {});
+    }
+
     res.json({ success: true });
   })
 );
