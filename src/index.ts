@@ -23,6 +23,7 @@ import { paymentsRouter } from "./routes/payments";
 import { smartboardRouter } from "./routes/smartboard";
 import { v2Router } from "./routes/v2";
 import { googleWorkspaceRouter } from "./routes/google-workspace";
+import { googleWorkspaceStreamRouter } from "./routes/google-workspace-stream";
 import { notFound } from "./middleware/not-found";
 import { errorHandler } from "./middleware/error-handler";
 import { setupPresentationSocket } from "./socket/presentation.socket";
@@ -32,6 +33,7 @@ import { startDeadlineNotificationScheduler } from "./services/notifications.ser
 import { markStaleProcessingGenerationsFailed } from "./services/ai-generation.service";
 import { paymentsService } from "./services/payments.service";
 import { startAnalyticsScheduler } from "./services/analytics.service";
+import { startMeetSyncScheduler } from "./services/meet-sync-worker.service";
 import path from "path";
 import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -120,6 +122,7 @@ app.use("/api/public/forms", formsPublicRouter);
 app.use("/api/surveys", formsPublicRouter);
 app.use("/api/public/surveys", formsPublicRouter);
 app.use("/api/v2", v2Router);
+app.use("/api/google-workspace/stream", googleWorkspaceStreamRouter);
 app.use("/api/google-workspace", googleWorkspaceRouter);
 
 
@@ -229,12 +232,15 @@ async function bootstrap() {
 
   // In-house analytics partition ensure, daily rollup & retention scheduler
   const stopAnalyticsScheduler = startAnalyticsScheduler();
+  // Auto-sync Google Meet recordings, transcripts & attendance into lectures (every 3 min)
+  const stopMeetSyncScheduler = startMeetSyncScheduler();
 
   const shutdown = async (signal: string) => {
     console.log(`[SHUTDOWN] Received ${signal}. Closing HTTP server and DB pool...`);
     clearInterval(paymentSweeperTimer);
     clearTimeout(initialSweepTimeout);
     stopAnalyticsScheduler();
+    stopMeetSyncScheduler();
     stopModulesRealtime();
     server.close(async () => {
       await shutdownModules();
