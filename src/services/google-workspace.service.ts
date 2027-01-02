@@ -833,15 +833,17 @@ export async function syncMeetSpaceArtifacts(params: {
 
   const latestRec = chosenRecordings[0] || null;
   const latestTr = chosenTranscripts[0] || null;
+  const recordingFileId: string | null = latestRec?.driveDestination?.file || null;
+  const transcriptDocId: string | null = latestTr?.docsDestination?.document || null;
   const recordingUrl =
     latestRec?.driveDestination?.exportUri ||
-    (latestRec?.driveDestination?.file
-      ? `https://drive.google.com/file/d/${latestRec.driveDestination.file}/view`
+    (recordingFileId
+      ? `https://drive.google.com/file/d/${recordingFileId}/view`
       : null);
   const transcriptUrl =
     latestTr?.docsDestination?.exportUri ||
-    (latestTr?.docsDestination?.document
-      ? `https://docs.google.com/document/d/${latestTr.docsDestination.document}/edit`
+    (transcriptDocId
+      ? `https://docs.google.com/document/d/${transcriptDocId}/edit`
       : null);
 
   const participants = chosenParticipants.map((p: any) => ({
@@ -861,10 +863,53 @@ export async function syncMeetSpaceArtifacts(params: {
     conferenceCount: records.length,
     conferenceRecordId: chosen.name || null,
     recordingState: latestRec?.state || null,
+    recordingFileId,
     recordingUrl,
     transcriptState: latestTr?.state || null,
+    transcriptDocId,
     transcriptUrl,
     participants,
     lastSyncedAt: new Date().toISOString(),
   };
+}
+
+export function extractDriveFileId(url?: string | null): string | null {
+  if (!url) return null;
+  const s = String(url);
+  const m1 = s.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (m1) return m1[1];
+  const m2 = s.match(/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i);
+  if (m2) return m2[1];
+  return null;
+}
+
+/**
+ * Grants "anyone with the link" view-only (reader) permission on a Google Drive file.
+ * Requires DWD scope: https://www.googleapis.com/auth/drive
+ */
+export async function ensureDriveFilePublicRead(
+  fileId: string,
+  hostEmail?: string | null
+): Promise<{ shared: boolean; reason?: string }> {
+  const { creds, error } = loadServiceAccountCreds();
+  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const subject = (hostEmail || defaultAdmin || "").trim();
+  if (!creds || !subject) {
+    return { shared: false, reason: error || "Workspace Service Account not configured." };
+  }
+  try {
+    const token = await getAccessToken(creds, subject, ["https://www.googleapis.com/auth/drive"]);
+    await gFetch(
+      token,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?supportsAllDrives=true`,
+      {
+        method: "POST",
+        body: { type: "anyone", role: "reader", allowFileDiscovery: false },
+      }
+    );
+    return { shared: true };
+  } catch (err: any) {
+    const msg = extractErrorMessage(err);
+    return { shared: false, reason: msg };
+  }
 }
