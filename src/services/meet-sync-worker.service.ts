@@ -59,16 +59,23 @@ export async function syncPendingMeetLectures(): Promise<{
            video_url IS NULL
            OR BTRIM(video_url) = ''
            OR video_status = 'PENDING'
+           OR (video_provider = 'GOOGLE_DRIVE' AND created_at >= NOW() - INTERVAL '48 hours')
          )
          AND created_at >= NOW() - INTERVAL '7 days'
-       ORDER BY created_at DESC
-       LIMIT 10`
+       ORDER BY updated_at ASC NULLS FIRST, created_at DESC
+       LIMIT 30`
     );
 
     for (const row of res.rows) {
       checked += 1;
       try {
-        const prevMeta = getMeetMeta(row.lesson_resources);
+        const prevMeta = getMeetMeta(row.lesson_resources) as
+          | (MeetSpaceMeta & {
+              recordingShared?: boolean;
+              transcriptShared?: boolean;
+              recordingDurationSeconds?: number | null;
+            })
+          | null;
         const meetingUri = prevMeta?.meetingUri || row.meeting_link || null;
         const meetingCode = prevMeta?.meetingCode || extractMeetCodeFromUrl(meetingUri);
         const hostEmail =
@@ -87,10 +94,20 @@ export async function syncPendingMeetLectures(): Promise<{
 
         // Only publish/share recording once FILE_GENERATED and passed min-duration filter
         const hasReadyRecording = sync.recordingState === "FILE_GENERATED" && Boolean(sync.recordingUrl);
-        let recordingShared = Boolean((prevMeta as any)?.recordingShared);
-        let transcriptShared = Boolean((prevMeta as any)?.transcriptShared);
+        const prevDurationSec = Number(prevMeta?.recordingDurationSeconds ?? 0);
+        const nextDurationSec = Number((sync as any).recordingDurationSeconds ?? 0);
+        const shouldUpgradeVideo =
+          hasReadyRecording &&
+          (!row.video_url ||
+            (sync.recordingUrl !== row.video_url &&
+              (prevDurationSec === 0 || nextDurationSec > prevDurationSec)));
+
+        let recordingShared =
+          sync.recordingUrl === prevMeta?.recordingUrl ? Boolean(prevMeta?.recordingShared) : false;
+        let transcriptShared =
+          sync.transcriptUrl === prevMeta?.transcriptUrl ? Boolean(prevMeta?.transcriptShared) : false;
         const recFileId = sync.recordingFileId || extractDriveFileId(sync.recordingUrl);
-        if (hasReadyRecording && recFileId && !recordingShared) {
+        if (hasReadyRecording && shouldUpgradeVideo && recFileId && !recordingShared) {
           const perm = await ensureDriveFilePublicRead(recFileId, sync.hostEmail);
           if (perm.shared) {
             recordingShared = true;
@@ -108,7 +125,11 @@ export async function syncPendingMeetLectures(): Promise<{
           }
         }
 
-        const nextMeta: MeetSpaceMeta & { recordingShared?: boolean; transcriptShared?: boolean } = {
+        const nextMeta: MeetSpaceMeta & {
+          recordingShared?: boolean;
+          transcriptShared?: boolean;
+          recordingDurationSeconds?: number | null;
+        } = {
           type: "GOOGLE_MEET_META",
           spaceName: sync.spaceName,
           meetingUri: meetingUri || (meetingCode ? `https://meet.google.com/${meetingCode}` : ""),
@@ -120,7 +141,8 @@ export async function syncPendingMeetLectures(): Promise<{
           conferenceRecordId: sync.conferenceRecordId,
           conferenceCount: sync.conferenceCount,
           recordingState: sync.recordingState,
-          recordingUrl: hasReadyRecording ? sync.recordingUrl : null,
+          recordingDurationSeconds: hasReadyRecording ? nextDurationSec || null : prevMeta?.recordingDurationSeconds ?? null,
+          recordingUrl: shouldUpgradeVideo ? sync.recordingUrl : row.video_url || null,
           transcriptState: sync.transcriptState,
           transcriptUrl: sync.transcriptState === "FILE_GENERATED" ? sync.transcriptUrl : null,
           participants: sync.participants,
@@ -130,18 +152,18 @@ export async function syncPendingMeetLectures(): Promise<{
         };
 
         const hasChanges =
-          Boolean(hasReadyRecording && !row.video_url) ||
+          shouldUpgradeVideo ||
           sync.recordingState !== prevMeta?.recordingState ||
           sync.transcriptState !== prevMeta?.transcriptState ||
           sync.conferenceCount !== prevMeta?.conferenceCount ||
-          recordingShared !== Boolean((prevMeta as any)?.recordingShared);
+          recordingShared !== Boolean(prevMeta?.recordingShared);
 
         if (!hasChanges) continue;
 
         const nextResources = upsertMeetMeta(row.lesson_resources, nextMeta);
-        const nextVideoUrl = hasReadyRecording ? sync.recordingUrl : row.video_url || null;
-        const nextVideoProvider = hasReadyRecording ? "GOOGLE_DRIVE" : row.video_provider || "PENDING";
-        const nextVideoStatus = hasReadyRecording ? "READY" : row.video_status || "PENDING";
+        const nextVideoUrl = shouldUpgradeVideo ? sync.recordingUrl : row.video_url || null;
+        const nextVideoProvider = shouldUpgradeVideo ? "GOOGLE_DRIVE" : row.video_provider || "PENDING";
+        const nextVideoStatus = shouldUpgradeVideo ? "READY" : row.video_status || "PENDING";
 
         await pool.query(
           `UPDATE public.lessons
@@ -157,7 +179,7 @@ export async function syncPendingMeetLectures(): Promise<{
             nextVideoProvider,
             nextVideoStatus,
             JSON.stringify(nextResources),
-            hasReadyRecording ? sync.recordingUrl : null,
+            shouldUpgradeVideo ? sync.recordingUrl : null,
             row.id,
           ]
         );
