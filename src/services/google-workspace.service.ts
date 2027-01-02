@@ -956,3 +956,133 @@ export async function ensureDriveFilePublicRead(
     return { shared: false, reason: msg };
   }
 }
+
+export function sanitizeDriveName(input: string, maxLen = 80): string {
+  return String(input || "")
+    .replace(/[\\/:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Finds or creates a named subfolder inside `parentFolderId` in Workspace Drive.
+ * Requires DWD scope: https://www.googleapis.com/auth/drive
+ */
+export async function ensureDriveSubfolder(
+  parentFolderId: string,
+  folderName: string,
+  hostEmail?: string | null
+): Promise<{ folderId: string | null; reason?: string }> {
+  const { creds, error } = loadServiceAccountCreds();
+  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const subject = (hostEmail || defaultAdmin || "").trim();
+  if (!creds || !subject) {
+    return { folderId: null, reason: error || "Workspace Service Account not configured." };
+  }
+  const cleanName = sanitizeDriveName(folderName, 65) || "Batch";
+  try {
+    const token = await getAccessToken(creds, subject, ["https://www.googleapis.com/auth/drive"]);
+    const escaped = cleanName.replace(/'/g, "\\'");
+    const q = `name = '${escaped}' and '${parentFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const listData = await gFetch<any>(
+      token,
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`
+    );
+    if (listData.files?.[0]?.id) {
+      return { folderId: listData.files[0].id };
+    }
+    const created = await gFetch<any>(
+      token,
+      `https://www.googleapis.com/drive/v3/files?fields=id&supportsAllDrives=true`,
+      {
+        method: "POST",
+        body: {
+          name: cleanName,
+          mimeType: "application/vnd.google-apps.folder",
+          parents: [parentFolderId],
+        },
+      }
+    );
+    return { folderId: created?.id || null };
+  } catch (err: any) {
+    return { folderId: null, reason: extractErrorMessage(err) };
+  }
+}
+
+/**
+ * Moves a Drive file into `targetFolderId` (removing previous parents) and renames it.
+ * Requires DWD scope: https://www.googleapis.com/auth/drive
+ */
+export async function moveAndRenameDriveFile(
+  fileId: string,
+  targetFolderId: string | null,
+  newName: string,
+  hostEmail?: string | null
+): Promise<{ ok: boolean; reason?: string }> {
+  const { creds, error } = loadServiceAccountCreds();
+  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const subject = (hostEmail || defaultAdmin || "").trim();
+  if (!creds || !subject) {
+    return { ok: false, reason: error || "Workspace Service Account not configured." };
+  }
+  const cleanName = sanitizeDriveName(newName, 120);
+  if (!cleanName) return { ok: false, reason: "Empty file name" };
+
+  try {
+    const token = await getAccessToken(creds, subject, ["https://www.googleapis.com/auth/drive"]);
+    let query = "supportsAllDrives=true";
+    if (targetFolderId) {
+      const meta = await gFetch<any>(
+        token,
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=parents&supportsAllDrives=true`
+      );
+      const parents: string[] = Array.isArray(meta.parents) ? meta.parents : [];
+      const toRemove = parents.filter((p) => p !== targetFolderId);
+      const params = new URLSearchParams({ supportsAllDrives: "true" });
+      if (!parents.includes(targetFolderId)) params.set("addParents", targetFolderId);
+      if (toRemove.length > 0) params.set("removeParents", toRemove.join(","));
+      query = params.toString();
+    }
+    await gFetch(
+      token,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?${query}`,
+      {
+        method: "PATCH",
+        body: { name: cleanName },
+      }
+    );
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, reason: extractErrorMessage(err) };
+  }
+}
+
+/**
+ * Safely moves a Drive file to Trash (30-day recovery window, never hard-deletes).
+ */
+export async function trashDriveFile(
+  fileId: string,
+  hostEmail?: string | null
+): Promise<{ trashed: boolean; reason?: string }> {
+  const { creds, error } = loadServiceAccountCreds();
+  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
+  const subject = (hostEmail || defaultAdmin || "").trim();
+  if (!creds || !subject) {
+    return { trashed: false, reason: error || "Workspace Service Account not configured." };
+  }
+  try {
+    const token = await getAccessToken(creds, subject, ["https://www.googleapis.com/auth/drive"]);
+    await gFetch(
+      token,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+      {
+        method: "PATCH",
+        body: { trashed: true },
+      }
+    );
+    return { trashed: true };
+  } catch (err: any) {
+    return { trashed: false, reason: extractErrorMessage(err) };
+  }
+}

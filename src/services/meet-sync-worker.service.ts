@@ -3,9 +3,12 @@ import {
   DEFAULT_MEET_HOST_POOL,
   MeetSpaceMeta,
   ensureDriveFilePublicRead,
+  ensureDriveSubfolder,
   extractDriveFileId,
   extractMeetCodeFromUrl,
   isGoogleWorkspaceConfigured,
+  moveAndRenameDriveFile,
+  sanitizeDriveName,
   syncMeetSpaceArtifacts,
 } from "./google-workspace.service";
 
@@ -48,21 +51,34 @@ export async function syncPendingMeetLectures(): Promise<{
 
   try {
     const res = await pool.query(
-      `SELECT id, title, meeting_link, video_url, video_provider, video_status, lesson_resources
-       FROM public.lessons
-       WHERE is_active = true
+      `SELECT l.id, l.title, l.meeting_link, l.video_url, l.video_provider, l.video_status,
+              l.scheduled_at, l.created_at, l.lesson_resources,
+              batch_info.batch_name, batch_info.mentor_name
+       FROM public.lessons l
+       LEFT JOIN LATERAL (
+         SELECT ib.name AS batch_name, u.name AS mentor_name
+         FROM public.module_lessons ml
+         JOIN public.course_modules cm ON cm.module_id = ml.module_id
+         JOIN public.pathway_courses pc ON pc.course_id = cm.course_id
+         JOIN public.internship_batches ib ON ib.pathway_id = pc.pathway_id
+         LEFT JOIN public.users u ON u.id = ib.mentor_id
+         WHERE ml.lesson_id = l.id
+         ORDER BY ib.created_at DESC NULLS LAST
+         LIMIT 1
+       ) batch_info ON true
+       WHERE l.is_active = true
          AND (
-           meeting_link ILIKE '%meet.google.com%'
-           OR lesson_resources::text ILIKE '%GOOGLE_MEET_META%'
+           l.meeting_link ILIKE '%meet.google.com%'
+           OR l.lesson_resources::text ILIKE '%GOOGLE_MEET_META%'
          )
          AND (
-           video_url IS NULL
-           OR BTRIM(video_url) = ''
-           OR video_status = 'PENDING'
-           OR (video_provider = 'GOOGLE_DRIVE' AND created_at >= NOW() - INTERVAL '48 hours')
+           l.video_url IS NULL
+           OR BTRIM(l.video_url) = ''
+           OR l.video_status = 'PENDING'
+           OR (l.video_provider = 'GOOGLE_DRIVE' AND l.created_at >= NOW() - INTERVAL '48 hours')
          )
-         AND created_at >= NOW() - INTERVAL '7 days'
-       ORDER BY updated_at ASC NULLS FIRST, created_at DESC
+         AND l.created_at >= NOW() - INTERVAL '7 days'
+       ORDER BY l.updated_at ASC NULLS FIRST, l.created_at DESC
        LIMIT 30`
     );
 
@@ -125,9 +141,62 @@ export async function syncPendingMeetLectures(): Promise<{
           }
         }
 
+        // Organize recordings & transcripts into "<Short Batch> - <Mentor>" Drive subfolder with clean names
+        let recordingOrganized =
+          sync.recordingUrl === prevMeta?.recordingUrl ? Boolean((prevMeta as any)?.recordingOrganized) : false;
+        let transcriptOrganized =
+          sync.transcriptUrl === prevMeta?.transcriptUrl ? Boolean((prevMeta as any)?.transcriptOrganized) : false;
+        let driveFolderId: string | null = (prevMeta as any)?.driveFolderId || null;
+
+        const rootMeetFolderId = (process.env.GOOGLE_WORKSPACE_DRIVE_FOLDER_ID || "").trim();
+        const shortBatch = sanitizeDriveName(row.batch_name || "General Batch", 34);
+        const shortMentor = sanitizeDriveName(row.mentor_name || "Mentor", 22);
+        const folderLabel = row.mentor_name ? `${shortBatch} - ${shortMentor}` : shortBatch;
+        const dateSrc = row.scheduled_at || row.created_at || new Date().toISOString();
+        const dateLabel = new Date(dateSrc).toISOString().slice(0, 10);
+        const shortTitle = sanitizeDriveName(row.title || "Lecture", 45);
+        const baseFileName = `${folderLabel} | ${dateLabel} | ${shortTitle}`;
+
+        if (
+          rootMeetFolderId &&
+          ((hasReadyRecording && recFileId && !recordingOrganized) ||
+            (sync.transcriptState === "FILE_GENERATED" && trDocId && !transcriptOrganized))
+        ) {
+          if (!driveFolderId) {
+            const folderRes = await ensureDriveSubfolder(rootMeetFolderId, folderLabel, sync.hostEmail);
+            if (folderRes.folderId) {
+              driveFolderId = folderRes.folderId;
+            } else if (folderRes.reason) {
+              errors.push(`[${row.id}] folder: ${folderRes.reason}`);
+            }
+          }
+          if (hasReadyRecording && recFileId && !recordingOrganized) {
+            const mv = await moveAndRenameDriveFile(
+              recFileId,
+              driveFolderId,
+              `${baseFileName}.mp4`,
+              sync.hostEmail
+            );
+            if (mv.ok) recordingOrganized = true;
+            else if (mv.reason) errors.push(`[${row.id}] rename rec: ${mv.reason}`);
+          }
+          if (sync.transcriptState === "FILE_GENERATED" && trDocId && !transcriptOrganized) {
+            const mv = await moveAndRenameDriveFile(
+              trDocId,
+              driveFolderId,
+              `${baseFileName} (Transcript)`,
+              sync.hostEmail
+            );
+            if (mv.ok) transcriptOrganized = true;
+          }
+        }
+
         const nextMeta: MeetSpaceMeta & {
           recordingShared?: boolean;
           transcriptShared?: boolean;
+          recordingOrganized?: boolean;
+          transcriptOrganized?: boolean;
+          driveFolderId?: string | null;
           recordingDurationSeconds?: number | null;
         } = {
           type: "GOOGLE_MEET_META",
@@ -149,6 +218,9 @@ export async function syncPendingMeetLectures(): Promise<{
           lastSyncedAt: sync.lastSyncedAt,
           recordingShared,
           transcriptShared,
+          recordingOrganized,
+          transcriptOrganized,
+          driveFolderId,
         };
 
         const hasChanges =
@@ -156,7 +228,9 @@ export async function syncPendingMeetLectures(): Promise<{
           sync.recordingState !== prevMeta?.recordingState ||
           sync.transcriptState !== prevMeta?.transcriptState ||
           sync.conferenceCount !== prevMeta?.conferenceCount ||
-          recordingShared !== Boolean(prevMeta?.recordingShared);
+          recordingShared !== Boolean(prevMeta?.recordingShared) ||
+          recordingOrganized !== Boolean((prevMeta as any)?.recordingOrganized) ||
+          transcriptOrganized !== Boolean((prevMeta as any)?.transcriptOrganized);
 
         if (!hasChanges) continue;
 
