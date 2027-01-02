@@ -78,10 +78,10 @@ export function invalidateTeamTasksBusinessContextCache(): void {
 export async function transcribeAudioWithGeminiFallback(
   buffer: Buffer,
   mimeType: string
-): Promise<{ text: string | null; status: "ready" | "none" | "failed" }> {
+): Promise<{ text: string | null; status: "ready" | "none" | "failed"; error?: string | null }> {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
-    return { text: null, status: "none" };
+    return { text: null, status: "none", error: "GEMINI_API_KEY not configured" };
   }
 
   const baseUrl = (
@@ -103,6 +103,8 @@ export async function transcribeAudioWithGeminiFallback(
       ].filter(Boolean)
     )
   );
+
+  const errors: string[] = [];
 
   for (const model of candidateModels) {
     const controller = new AbortController();
@@ -144,17 +146,26 @@ export async function transcribeAudioWithGeminiFallback(
 
       if (!resp.ok) {
         const errBody = await resp.text().catch(() => "");
+        let detail = errBody.slice(0, 140);
+        try {
+          const parsed = JSON.parse(errBody);
+          if (parsed?.error?.message) detail = String(parsed.error.message).slice(0, 140);
+        } catch {
+          // keep slice
+        }
+        const summary = `${model}:${resp.status} ${detail}`;
+        errors.push(summary);
         console.warn("[team-tasks] Gemini audio fallback failed:", {
           model,
           status: resp.status,
           mimeType: cleanMime,
-          message: errBody.slice(0, 260),
+          message: detail,
         });
-        // Try next candidate model on 404 or unsupported model errors
-        if (resp.status === 404 || resp.status === 400) {
+        // Always try next candidate model (rate limits/overloads are per-model in Gemini!)
+        if ([400, 404, 429, 500, 502, 503, 504].includes(resp.status)) {
           continue;
         }
-        return { text: null, status: "failed" };
+        return { text: null, status: "failed", error: errors.join(" | ").slice(0, 450) };
       }
 
       const data = (await resp.json()) as {
@@ -165,16 +176,26 @@ export async function transcribeAudioWithGeminiFallback(
         .join("")
         .trim();
 
-      return text ? { text, status: "ready" } : { text: null, status: "none" };
-    } catch (err) {
-      console.warn("[team-tasks] Gemini audio fallback error:", { model, err });
+      if (text) {
+        return { text, status: "ready", error: null };
+      }
+      errors.push(`${model}:empty_transcript`);
+      continue;
+    } catch (err: any) {
+      const msg = err?.name === "AbortError" ? "timeout" : String(err?.message || err).slice(0, 100);
+      errors.push(`${model}:${msg}`);
+      console.warn("[team-tasks] Gemini audio fallback error:", { model, msg });
       continue;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  return { text: null, status: "failed" };
+  return {
+    text: null,
+    status: "failed",
+    error: errors.join(" | ").slice(0, 450) || "All Gemini models failed",
+  };
 }
 
 const AudioTaskDraftSchema = z.object({

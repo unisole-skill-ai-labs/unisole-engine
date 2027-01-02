@@ -92,10 +92,10 @@ async function transcribeWithGroqIfConfigured(
   buffer: Buffer,
   mimeType: string,
   filename: string
-): Promise<{ text: string | null; status: "ready" | "none" | "failed" }> {
+): Promise<{ text: string | null; status: "ready" | "none" | "failed"; error?: string | null }> {
   const apiKey = (process.env.GROQ_API_KEY || "").trim();
   if (!apiKey) {
-    return { text: null, status: "none" };
+    return { text: null, status: "none", error: null };
   }
 
   try {
@@ -126,20 +126,24 @@ async function transcribeWithGroqIfConfigured(
 
     if (!resp.ok) {
       const errBody = await resp.text().catch(() => "");
+      const detail = `groq:${resp.status} ${errBody.slice(0, 140)}`;
       console.warn("[team-tasks] Groq Whisper transcription failed:", {
         status: resp.status,
         mimeType: cleanMime,
         filename,
         message: errBody.slice(0, 260),
       });
-      return { text: null, status: "failed" };
+      return { text: null, status: "failed", error: detail };
     }
     const data = (await resp.json()) as { text?: string };
     const text = (data.text || "").trim();
-    return text ? { text, status: "ready" } : { text: null, status: "none" };
-  } catch (err) {
+    return text
+      ? { text, status: "ready", error: null }
+      : { text: null, status: "none", error: "groq:empty_transcript" };
+  } catch (err: any) {
+    const msg = err?.name === "AbortError" ? "groq:timeout" : `groq:${String(err?.message || err).slice(0, 120)}`;
     console.warn("[team-tasks] Groq Whisper error:", err);
-    return { text: null, status: "failed" };
+    return { text: null, status: "failed", error: msg };
   }
 }
 
@@ -185,9 +189,10 @@ async function storeAudioAndInsertRow(params: {
     storageKey = filename;
   }
 
-  let tx: { text: string | null; status: "ready" | "none" | "failed" | "processing" } = {
+  let tx: { text: string | null; status: "ready" | "none" | "failed" | "processing"; error?: string | null } = {
     text: null,
     status: "processing",
+    error: null,
   };
   let transcribedAt: string | null = null;
   if (!params.skipSyncTranscription) {
@@ -215,6 +220,7 @@ async function storeAudioAndInsertRow(params: {
        size_bytes AS "sizeBytes",
        transcript,
        transcript_status AS "transcriptStatus",
+       transcript_error AS "transcriptError",
        transcribed_at AS "transcribedAt",
        created_at AS "createdAt"`,
     [
@@ -262,12 +268,13 @@ async function processVoiceTaskInBackground(params: {
       }
     }
 
+    const txError = tx.status === "ready" ? null : tx.error || null;
     const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
     await pool.query(
       `UPDATE public.team_task_v2_audio
-       SET transcript = $2, transcript_status = $3, transcribed_at = $4
+       SET transcript = $2, transcript_status = $3, transcript_error = $4, transcribed_at = $5
        WHERE id = $1`,
-      [params.audioId, tx.text, tx.status, transcribedAt]
+      [params.audioId, tx.text, tx.status, txError, transcribedAt]
     );
 
     if (tx.status === "ready" && tx.text) {
@@ -362,12 +369,13 @@ async function processVoiceUpdateInBackground(params: {
       }
     }
 
+    const txError = tx.status === "ready" ? null : tx.error || null;
     const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
     await pool.query(
       `UPDATE public.team_task_v2_audio
-       SET transcript = $2, transcript_status = $3, transcribed_at = $4
+       SET transcript = $2, transcript_status = $3, transcript_error = $4, transcribed_at = $5
        WHERE id = $1`,
-      [params.audioId, tx.text, tx.status, transcribedAt]
+      [params.audioId, tx.text, tx.status, txError, transcribedAt]
     );
 
     if (tx.status === "ready" && tx.text) {
@@ -418,6 +426,7 @@ function serializeAudioRow(row: any) {
     sizeBytes: Number(row.sizeBytes) || 0,
     transcript: row.transcript || undefined,
     transcriptStatus: row.transcriptStatus || "none",
+    transcriptError: row.transcriptError || undefined,
     transcribedAt: row.transcribedAt ? new Date(row.transcribedAt).toISOString() : undefined,
     createdAt: new Date(row.createdAt).toISOString(),
   };
@@ -543,6 +552,7 @@ async function fetchFullBoardState() {
         size_bytes AS "sizeBytes",
         transcript,
         transcript_status AS "transcriptStatus",
+        transcript_error AS "transcriptError",
         transcribed_at AS "transcribedAt",
         created_at AS "createdAt"
       FROM public.team_task_v2_audio
@@ -1079,7 +1089,7 @@ v2TeamTasksRouter.post(
     if (!rec) throw new NotFoundError("Task voice note not found.");
 
     await pool.query(
-      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing' WHERE id = $1`,
+      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing', transcript_error = NULL WHERE id = $1`,
       [rec.audioId]
     );
 
@@ -1168,7 +1178,7 @@ v2TeamTasksRouter.post(
     if (!rec) throw new NotFoundError("Update voice note not found.");
 
     await pool.query(
-      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing' WHERE id = $1`,
+      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing', transcript_error = NULL WHERE id = $1`,
       [rec.audioId]
     );
 

@@ -2045,9 +2045,12 @@ export async function initializeDatabase() {
           "size_bytes" integer NOT NULL DEFAULT 0,
           "transcript" text,
           "transcript_status" varchar(24) NOT NULL DEFAULT 'none',
+          "transcript_error" text,
           "transcribed_at" timestamp with time zone,
           "created_at" timestamp with time zone NOT NULL DEFAULT now()
         );
+        ALTER TABLE "public"."team_task_v2_audio"
+          ADD COLUMN IF NOT EXISTS "transcript_error" text;
 
         CREATE TABLE IF NOT EXISTS "public"."team_task_v2_tasks" (
           "id" varchar(64) PRIMARY KEY,
