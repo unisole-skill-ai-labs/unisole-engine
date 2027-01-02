@@ -216,8 +216,12 @@ v2CommsRouter.get(
                 n.created_at AS "deliveredAt",
                 nr.read_at AS "readAt",
                 NULL::int AS "telegramMessageId",
-                NULL::text AS "deliveryError",
                 CASE
+                  WHEN $3::boolean = false AND COALESCE(n.channel, '') ILIKE '%telegram%' THEN 'Not linked'
+                  ELSE NULL::text
+                END AS "deliveryError",
+                CASE
+                  WHEN $3::boolean = false AND COALESCE(n.channel, '') ILIKE '%telegram%' THEN 'failed'
                   WHEN nr.read_at IS NOT NULL THEN 'read'
                   ELSE 'delivered'
                 END AS status
@@ -240,7 +244,7 @@ v2CommsRouter.get(
                AND ABS(EXTRACT(EPOCH FROM (bm.created_at - n.created_at))) < 120
            )
          ORDER BY n.created_at ASC`,
-        [studentId, batchId]
+        [studentId, batchId, telegramVerified]
       )
       .catch(() => ({ rows: [] as any[] }));
 
