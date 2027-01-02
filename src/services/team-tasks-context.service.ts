@@ -84,26 +84,43 @@ export async function transcribeAudioWithGeminiFallback(
     return { text: null, status: "none" };
   }
 
-  try {
-    const model = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
-    const baseUrl = (
-      process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com"
-    ).replace(/\/+$/, "");
+  const baseUrl = (
+    process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com"
+  )
+    .trim()
+    .replace(/\/+$/, "");
 
-    const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const envModel = (process.env.GEMINI_MODEL || "").trim();
+  const candidateModels = Array.from(
+    new Set(
+      [
+        envModel,
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+      ].filter(Boolean)
+    )
+  );
+
+  for (const model of candidateModels) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
-    let resp: Response;
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
-      resp = await fetch(
-        `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      const resp = await fetch(
+        `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           signal: controller.signal,
           body: JSON.stringify({
             contents: [
               {
+                role: "user",
                 parts: [
                   {
                     text: "Transcribe this voice note accurately. It may be in Hindi, English, or Hinglish. Preserve names, technical terms, and numbers accurately. Return only the plain transcript text, nothing else.",
@@ -117,32 +134,47 @@ export async function transcribeAudioWithGeminiFallback(
                 ],
               },
             ],
-            generationConfig: { temperature: 0.1 },
+            generationConfig: {
+              temperature: 0.1,
+              ...(model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            },
           }),
         }
       );
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => "");
+        console.warn("[team-tasks] Gemini audio fallback failed:", {
+          model,
+          status: resp.status,
+          mimeType: cleanMime,
+          message: errBody.slice(0, 260),
+        });
+        // Try next candidate model on 404 or unsupported model errors
+        if (resp.status === 404 || resp.status === 400) {
+          continue;
+        }
+        return { text: null, status: "failed" };
+      }
+
+      const data = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = (data.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || "")
+        .join("")
+        .trim();
+
+      return text ? { text, status: "ready" } : { text: null, status: "none" };
+    } catch (err) {
+      console.warn("[team-tasks] Gemini audio fallback error:", { model, err });
+      continue;
     } finally {
       clearTimeout(timer);
     }
-
-    if (!resp.ok) {
-      console.warn("[team-tasks] Gemini audio fallback failed:", resp.status);
-      return { text: null, status: "failed" };
-    }
-
-    const data = (await resp.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = (data.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || "")
-      .join("")
-      .trim();
-
-    return text ? { text, status: "ready" } : { text: null, status: "none" };
-  } catch (err) {
-    console.warn("[team-tasks] Gemini audio fallback error:", err);
-    return { text: null, status: "failed" };
   }
+
+  return { text: null, status: "failed" };
 }
 
 const AudioTaskDraftSchema = z.object({
