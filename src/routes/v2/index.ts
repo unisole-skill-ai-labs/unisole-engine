@@ -12,6 +12,7 @@ import { v2CommsRouter } from "./comms";
 import { v2FormsAdminRouter, v2FormsPublicRouter } from "./forms";
 import { v2MentorsRouter } from "./mentors";
 import { v2OperationsRouter } from "./operations";
+import { v2ScheduleRouter } from "./schedule";
 import { v2StudentRouter } from "./student";
 import { v2TeamTasksRouter } from "./team-tasks";
 
@@ -187,6 +188,7 @@ v2Router.use("/analytics", v2AnalyticsRouter);
 v2Router.use("/forms", v2FormsAdminRouter);
 v2Router.use("/mentors", v2MentorsRouter);
 v2Router.use("/batches", v2BatchesRouter);
+v2Router.use("/schedule", v2ScheduleRouter);
 v2Router.use("/batches/:batchId", v2OperationsRouter);
 v2Router.use("/batches/:batchId", v2CommsRouter);
 v2Router.use("/student", v2StudentRouter);
