@@ -887,16 +887,6 @@ export function extractDriveFileId(url?: string | null): string | null {
  * Grants "anyone with the link" view-only (reader) permission on a Google Drive file.
  * Requires DWD scope: https://www.googleapis.com/auth/drive
  */
-export async function getWorkspaceDriveReadToken(hostEmail?: string | null): Promise<string> {
-  const { creds, error } = loadServiceAccountCreds();
-  const defaultAdmin = (process.env.GOOGLE_WORKSPACE_ADMIN_EMAIL || "").trim();
-  const subject = (hostEmail || defaultAdmin || "").trim();
-  if (!creds || !subject) {
-    throw new Error(error || "Workspace Service Account not configured.");
-  }
-  return getAccessToken(creds, subject, ["https://www.googleapis.com/auth/drive.readonly"]);
-}
-
 export async function ensureDriveFilePublicRead(
   fileId: string,
   hostEmail?: string | null
