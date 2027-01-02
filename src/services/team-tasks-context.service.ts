@@ -91,31 +91,39 @@ export async function transcribeAudioWithGeminiFallback(
     ).replace(/\/+$/, "");
 
     const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
-    const resp = await fetch(
-      `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: "Transcribe this voice note accurately. It may be in Hindi, English, or Hinglish. Preserve names, technical terms, and numbers accurately. Return only the plain transcript text, nothing else.",
-                },
-                {
-                  inlineData: {
-                    mimeType: cleanMime,
-                    data: buffer.toString("base64"),
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    let resp: Response;
+    try {
+      resp = await fetch(
+        `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: "Transcribe this voice note accurately. It may be in Hindi, English, or Hinglish. Preserve names, technical terms, and numbers accurately. Return only the plain transcript text, nothing else.",
                   },
-                },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.1 },
-        }),
-      }
-    );
+                  {
+                    inlineData: {
+                      mimeType: cleanMime,
+                      data: buffer.toString("base64"),
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.1 },
+          }),
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!resp.ok) {
       console.warn("[team-tasks] Gemini audio fallback failed:", resp.status);
