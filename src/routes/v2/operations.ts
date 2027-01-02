@@ -241,7 +241,30 @@ v2OperationsRouter.post(
       if (!Number.isNaN(d.getTime())) scheduledAt = d.toISOString();
     } else if (req.body?.date) {
       const rawDate = String(req.body.date).trim();
-      const d = new Date(`${rawDate}T12:00:00.000Z`);
+      const rawTime = String(req.body?.time || "").trim();
+      let hh = 18;
+      let mm = 0;
+      const m12 = rawTime.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i);
+      const m24 = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+      if (m12) {
+        let h = parseInt(m12[1], 10);
+        const min = parseInt(m12[2] || "0", 10);
+        const mer = m12[3].toLowerCase();
+        if (mer === "pm" && h < 12) h += 12;
+        if (mer === "am" && h === 12) h = 0;
+        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+          hh = h;
+          mm = min;
+        }
+      } else if (m24) {
+        const h = parseInt(m24[1], 10);
+        const min = parseInt(m24[2], 10);
+        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+          hh = h;
+          mm = min;
+        }
+      }
+      const d = new Date(`${rawDate}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+05:30`);
       if (!Number.isNaN(d.getTime())) scheduledAt = d.toISOString();
     }
     const status = String(req.body?.status || "PUBLISHED").toUpperCase() === "DRAFT" ? "DRAFT" : "PUBLISHED";

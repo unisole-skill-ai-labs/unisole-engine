@@ -832,23 +832,74 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
             [target.id, tgId, ctx.chat.id, tgUsername, JSON.stringify(verification)]
           );
 
-          await ctx.reply(
-            `✅ <b>Connected!</b>\n\nHi ${escHtml(target.name)}, your Telegram account is now linked to your Unisole LMS profile.\n\n<i>You'll receive class alerts &amp; updates directly here. No phone match needed.</i>`,
+        const persistBotMsg = async (studentId: string, plainText: string, tgMsgId?: number | null) => {
+          if (!pool) return;
+          try {
+            const bRes = await pool.query<{ batch_id: string }>(
+              `SELECT batch_id FROM public.internship_batch_members WHERE user_id = $1 ORDER BY assigned_at DESC LIMIT 1`,
+              [studentId]
+            );
+            const batchId = bRes.rows[0]?.batch_id;
+            if (!batchId) return;
+            const botMsgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+            await pool.query(
+              `INSERT INTO public.batch_messages
+                 (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+               VALUES ($1, $2, $3, $3, 'BOT', 'TELEGRAM', $4, NOW(), $5)`,
+              [botMsgId, batchId, studentId, plainText, tgMsgId || null]
+            );
+          } catch (err: any) {
+            console.error("[TELEGRAM-BOT] Failed to persist bot message:", err?.message || err);
+          }
+        };
+
+        const sentDeepLinkReply = await ctx.reply(
+            `✅ <b>Connected!</b>\n\nHi <b>${escHtml(target.name)}</b>,\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
             { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
+          );
+          await persistBotMsg(
+            target.id,
+            `Connected!\nHi ${target.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+            sentDeepLinkReply?.message_id
           );
           return;
         }
 
         // 2) Existing flow preserved: already linked check or Share Phone fallback
-        const existing = await pool.query(
-          `SELECT name FROM public.users WHERE telegram_user_id = $1 LIMIT 1`,
+        const existing = await pool.query<{ id: string; name: string }>(
+          `SELECT id, name FROM public.users WHERE telegram_user_id = $1 LIMIT 1`,
           [ctx.from.id]
         );
         if (existing.rows[0]) {
-          await ctx.reply(
-            `✅ <b>Connected!</b>\n\nHi ${escHtml(existing.rows[0].name)}, you'll receive personal DMs here for live class links, delays, cancellations, and important updates.\n\n<i>No groups — only direct alerts.</i>`,
+          const linkedUser = existing.rows[0];
+          const sentAlready = await ctx.reply(
+            `Hi <b>${escHtml(linkedUser.name)}</b>,\n\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
             { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
           );
+          try {
+            const bRes = await pool.query<{ batch_id: string }>(
+              `SELECT batch_id FROM public.internship_batch_members WHERE user_id = $1 ORDER BY assigned_at DESC LIMIT 1`,
+              [linkedUser.id]
+            );
+            const batchId = bRes.rows[0]?.batch_id;
+            if (batchId) {
+              const botMsgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+              await pool.query(
+                `INSERT INTO public.batch_messages
+                   (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+                 VALUES ($1, $2, $3, $3, 'BOT', 'TELEGRAM', $4, NOW(), $5)`,
+                [
+                  botMsgId,
+                  batchId,
+                  linkedUser.id,
+                  `Hi ${linkedUser.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+                  sentAlready?.message_id || null,
+                ]
+              );
+            }
+          } catch (err: any) {
+            console.error("[TELEGRAM-BOT] Failed to persist /start reply:", err?.message || err);
+          }
           return;
         }
         await ctx.reply(
@@ -908,10 +959,34 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
           [user.id, ctx.from.id, ctx.chat.id, ctx.from.username || null]
         );
 
-        await ctx.reply(
-          `✅ <b>Connected!</b>\n\nWelcome, <b>${escHtml(user.name)}</b>! Your Telegram is now linked to your Unisole LMS account.\n\nYou'll receive personal DMs here for live class links, delays, cancellations, and important updates.`,
+        const sentContactConnected = await ctx.reply(
+          `✅ <b>Connected!</b>\n\nHi <b>${escHtml(user.name)}</b>,\n📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n<i>This bot is only for class alerts &amp; announcements.</i>`,
           { parse_mode: "HTML", reply_markup: { remove_keyboard: true } }
         );
+        try {
+          const bRes = await pool.query<{ batch_id: string }>(
+            `SELECT batch_id FROM public.internship_batch_members WHERE user_id = $1 ORDER BY assigned_at DESC LIMIT 1`,
+            [user.id]
+          );
+          const batchId = bRes.rows[0]?.batch_id;
+          if (batchId) {
+            const botMsgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+            await pool.query(
+              `INSERT INTO public.batch_messages
+                 (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+               VALUES ($1, $2, $3, $3, 'BOT', 'TELEGRAM', $4, NOW(), $5)`,
+              [
+                botMsgId,
+                batchId,
+                user.id,
+                `Connected!\nHi ${user.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`,
+                sentContactConnected?.message_id || null,
+              ]
+            );
+          }
+        } catch (err: any) {
+          console.error("[TELEGRAM-BOT] Failed to persist contact connect reply:", err?.message || err);
+        }
       });
 
       bot.command(["unlink", "logout"], async (ctx) => {
@@ -957,10 +1032,32 @@ export function createTelegramBotModule(options: TelegramBotModuleOptions = {}):
                 .catch(() => {});
             }
           }
-          await ctx.reply(
-            `✅ Message received, <b>${escHtml(user.name)}</b>! Our support team will reply here soon.\n<i>(Send /unlink to disconnect.)</i>`,
-            { parse_mode: "HTML" }
-          );
+          const autoReplyPlain = `Hi ${user.name},\nPlease use Mentor Chat in the Student Portal (LMS) to message your mentor.\nThis bot is only for class alerts & announcements.`;
+          const autoReplyHtml =
+            `Hi <b>${escHtml(user.name)}</b>,\n\n` +
+            `📌 Please use <b>Mentor Chat</b> in the <b>Student Portal (LMS)</b> to message your mentor.\n` +
+            `<i>This bot is only for class alerts &amp; announcements.</i>`;
+          const sentReply = await ctx.reply(autoReplyHtml, { parse_mode: "HTML" });
+          if (incomingText && !incomingText.startsWith("/")) {
+            try {
+              const bRes2 = await pool.query<{ batch_id: string }>(
+                `SELECT batch_id FROM public.internship_batch_members WHERE user_id = $1 ORDER BY assigned_at DESC LIMIT 1`,
+                [user.id]
+              );
+              const batchId2 = bRes2.rows[0]?.batch_id;
+              if (batchId2) {
+                const botMsgId = `tgm_${crypto.randomBytes(8).toString("hex")}`;
+                await pool.query(
+                  `INSERT INTO public.batch_messages
+                     (id, batch_id, student_id, sender_user_id, sender_role, channel, text, delivered_at, telegram_message_id)
+                   VALUES ($1, $2, $3, $3, 'BOT', 'TELEGRAM', $4, NOW(), $5)`,
+                  [botMsgId, batchId2, user.id, autoReplyPlain, sentReply?.message_id || null]
+                );
+              }
+            } catch (err: any) {
+              console.error("[TELEGRAM-BOT] Failed to persist auto-reply:", err?.message || err);
+            }
+          }
         } else {
           await ctx.reply(
             `Tap <b>📱 Share Phone Number</b> below to connect your Unisole LMS account:`,
