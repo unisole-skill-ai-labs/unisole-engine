@@ -85,11 +85,12 @@ export async function syncPendingMeetLectures(): Promise<{
           hostEmail,
         });
 
-        // Share recording & transcript as view-only ("anyone with the link") if FILE_GENERATED
+        // Only publish/share recording once FILE_GENERATED and passed min-duration filter
+        const hasReadyRecording = sync.recordingState === "FILE_GENERATED" && Boolean(sync.recordingUrl);
         let recordingShared = Boolean((prevMeta as any)?.recordingShared);
         let transcriptShared = Boolean((prevMeta as any)?.transcriptShared);
         const recFileId = sync.recordingFileId || extractDriveFileId(sync.recordingUrl);
-        if (sync.recordingUrl && recFileId && !recordingShared) {
+        if (hasReadyRecording && recFileId && !recordingShared) {
           const perm = await ensureDriveFilePublicRead(recFileId, sync.hostEmail);
           if (perm.shared) {
             recordingShared = true;
@@ -99,7 +100,7 @@ export async function syncPendingMeetLectures(): Promise<{
           }
         }
         const trDocId = sync.transcriptDocId || extractDriveFileId(sync.transcriptUrl);
-        if (sync.transcriptUrl && trDocId && !transcriptShared) {
+        if (sync.transcriptState === "FILE_GENERATED" && sync.transcriptUrl && trDocId && !transcriptShared) {
           const perm = await ensureDriveFilePublicRead(trDocId, sync.hostEmail);
           if (perm.shared) {
             transcriptShared = true;
@@ -119,9 +120,9 @@ export async function syncPendingMeetLectures(): Promise<{
           conferenceRecordId: sync.conferenceRecordId,
           conferenceCount: sync.conferenceCount,
           recordingState: sync.recordingState,
-          recordingUrl: sync.recordingUrl,
+          recordingUrl: hasReadyRecording ? sync.recordingUrl : null,
           transcriptState: sync.transcriptState,
-          transcriptUrl: sync.transcriptUrl,
+          transcriptUrl: sync.transcriptState === "FILE_GENERATED" ? sync.transcriptUrl : null,
           participants: sync.participants,
           lastSyncedAt: sync.lastSyncedAt,
           recordingShared,
@@ -129,7 +130,7 @@ export async function syncPendingMeetLectures(): Promise<{
         };
 
         const hasChanges =
-          Boolean(sync.recordingUrl && !row.video_url) ||
+          Boolean(hasReadyRecording && !row.video_url) ||
           sync.recordingState !== prevMeta?.recordingState ||
           sync.transcriptState !== prevMeta?.transcriptState ||
           sync.conferenceCount !== prevMeta?.conferenceCount ||
@@ -138,9 +139,9 @@ export async function syncPendingMeetLectures(): Promise<{
         if (!hasChanges) continue;
 
         const nextResources = upsertMeetMeta(row.lesson_resources, nextMeta);
-        const nextVideoUrl = sync.recordingUrl || row.video_url || null;
-        const nextVideoProvider = sync.recordingUrl ? "GOOGLE_DRIVE" : row.video_provider || "PENDING";
-        const nextVideoStatus = sync.recordingUrl ? "READY" : row.video_status || "PENDING";
+        const nextVideoUrl = hasReadyRecording ? sync.recordingUrl : row.video_url || null;
+        const nextVideoProvider = hasReadyRecording ? "GOOGLE_DRIVE" : row.video_provider || "PENDING";
+        const nextVideoStatus = hasReadyRecording ? "READY" : row.video_status || "PENDING";
 
         await pool.query(
           `UPDATE public.lessons
@@ -151,7 +152,14 @@ export async function syncPendingMeetLectures(): Promise<{
                video_updated_at = CASE WHEN $5::text IS NOT NULL THEN NOW() ELSE video_updated_at END,
                updated_at = NOW()
            WHERE id = $6`,
-          [nextVideoUrl, nextVideoProvider, nextVideoStatus, JSON.stringify(nextResources), sync.recordingUrl, row.id]
+          [
+            nextVideoUrl,
+            nextVideoProvider,
+            nextVideoStatus,
+            JSON.stringify(nextResources),
+            hasReadyRecording ? sync.recordingUrl : null,
+            row.id,
+          ]
         );
         updated += 1;
       } catch (err: any) {

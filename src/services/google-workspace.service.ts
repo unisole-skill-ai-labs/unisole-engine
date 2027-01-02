@@ -804,10 +804,18 @@ export async function syncMeetSpaceArtifacts(params: {
     };
   }
 
-  let chosen = records[0];
-  let chosenRecordings: any[] = [];
-  let chosenTranscripts: any[] = [];
-  let chosenParticipants: any[] = [];
+  const MIN_RECORDING_DURATION_MS =
+    Math.max(0, Number(process.env.MEET_MIN_RECORDING_SECONDS ?? 180)) * 1000;
+
+  let bestRec: any = null;
+  let bestRecDurationMs = -1;
+  let bestRecConference: any = null;
+  let bestRecParticipants: any[] = [];
+
+  let bestTr: any = null;
+  let bestTrConference: any = null;
+  let latestParticipants: any[] = [];
+  let inProgressRecState: string | null = null;
 
   for (const r of records) {
     if (!r.name) continue;
@@ -816,32 +824,56 @@ export async function syncMeetSpaceArtifacts(params: {
       gFetch<any>(token, `https://meet.googleapis.com/v2/${r.name}/transcripts`).catch(() => ({ transcripts: [] })),
       gFetch<any>(token, `https://meet.googleapis.com/v2/${r.name}/participants`).catch(() => ({ participants: [] })),
     ]);
-    const recs = recData.recordings || [];
-    const trs = trData.transcripts || [];
-    const parts = partData.participants || [];
-    if (recs.length > 0 || trs.length > 0) {
-      chosen = r;
-      chosenRecordings = recs;
-      chosenTranscripts = trs;
-      chosenParticipants = parts;
-      break;
-    }
+    const recs: any[] = recData.recordings || [];
+    const trs: any[] = trData.transcripts || [];
+    const parts: any[] = partData.participants || [];
+
     if (r === records[0]) {
-      chosenParticipants = parts;
+      latestParticipants = parts;
+    }
+
+    for (const rec of recs) {
+      if (rec?.state !== "FILE_GENERATED") {
+        if (!inProgressRecState && (rec?.state === "STARTED" || rec?.state === "ENDED")) {
+          inProgressRecState = rec.state;
+        }
+        continue;
+      }
+      const startMs = rec.startTime ? new Date(rec.startTime).getTime() : 0;
+      const endMs = rec.endTime ? new Date(rec.endTime).getTime() : 0;
+      const durMs = startMs > 0 && endMs > startMs ? endMs - startMs : 0;
+      if (durMs < MIN_RECORDING_DURATION_MS) {
+        continue; // ignore short bot/test clips (< 3 min by default)
+      }
+      if (durMs > bestRecDurationMs) {
+        bestRec = rec;
+        bestRecDurationMs = durMs;
+        bestRecConference = r;
+        bestRecParticipants = parts;
+      }
+    }
+
+    for (const tr of trs) {
+      if (tr?.state === "FILE_GENERATED") {
+        if (!bestTr || (bestRecConference && r.name === bestRecConference.name)) {
+          bestTr = tr;
+          bestTrConference = r;
+        }
+      }
     }
   }
 
-  const latestRec = chosenRecordings[0] || null;
-  const latestTr = chosenTranscripts[0] || null;
-  const recordingFileId: string | null = latestRec?.driveDestination?.file || null;
-  const transcriptDocId: string | null = latestTr?.docsDestination?.document || null;
+  const chosen = bestRecConference || bestTrConference || records[0];
+  const chosenParticipants = bestRecParticipants.length > 0 ? bestRecParticipants : latestParticipants;
+  const recordingFileId: string | null = bestRec?.driveDestination?.file || null;
+  const transcriptDocId: string | null = bestTr?.docsDestination?.document || null;
   const recordingUrl =
-    latestRec?.driveDestination?.exportUri ||
+    bestRec?.driveDestination?.exportUri ||
     (recordingFileId
       ? `https://drive.google.com/file/d/${recordingFileId}/view`
       : null);
   const transcriptUrl =
-    latestTr?.docsDestination?.exportUri ||
+    bestTr?.docsDestination?.exportUri ||
     (transcriptDocId
       ? `https://docs.google.com/document/d/${transcriptDocId}/edit`
       : null);
@@ -862,10 +894,11 @@ export async function syncMeetSpaceArtifacts(params: {
     hostEmail,
     conferenceCount: records.length,
     conferenceRecordId: chosen.name || null,
-    recordingState: latestRec?.state || null,
+    recordingState: bestRec ? "FILE_GENERATED" : inProgressRecState,
+    recordingDurationSeconds: bestRecDurationMs > 0 ? Math.round(bestRecDurationMs / 1000) : null,
     recordingFileId,
     recordingUrl,
-    transcriptState: latestTr?.state || null,
+    transcriptState: bestTr?.state || null,
     transcriptDocId,
     transcriptUrl,
     participants,
