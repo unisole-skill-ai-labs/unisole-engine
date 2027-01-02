@@ -229,24 +229,30 @@ v2StudentRouter.get(
       `SELECT
          l.id,
          l.title,
-         COALESCE(NULLIF(UPPER(l.lesson_resources->0->>'type'), ''), 'DOCUMENT') AS type,
+         COALESCE(NULLIF(UPPER(mr.items->0->>'type'), ''), 'DOCUMENT') AS type,
          l.description,
          l.content,
-         l.lesson_resources AS resources,
+         mr.items AS resources,
          l.created_at AS "createdAt"
        FROM public.pathway_courses pc
        JOIN public.course_modules cm ON cm.course_id = pc.course_id
        JOIN public.module_lessons ml ON ml.module_id = cm.module_id
        JOIN public.lessons l ON l.id = ml.lesson_id
+       CROSS JOIN LATERAL (
+         SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb) AS items
+         FROM jsonb_array_elements(COALESCE(l.lesson_resources, '[]'::jsonb)) elem
+         WHERE COALESCE(UPPER(elem->>'type'), '') <> 'GOOGLE_MEET_META'
+       ) mr
        WHERE pc.pathway_id = $1
          AND l.is_active = true
          AND l.assignment_attachment IS NULL
          AND l.deadline_at IS NULL
          AND (
-           jsonb_array_length(COALESCE(l.lesson_resources, '[]'::jsonb)) > 0
+           jsonb_array_length(mr.items) > 0
            OR (
              l.content IS NOT NULL AND BTRIM(l.content) <> ''
              AND (l.video_url IS NULL OR BTRIM(l.video_url) = '')
+             AND (l.meeting_link IS NULL OR BTRIM(l.meeting_link) = '')
            )
          )
        ORDER BY cm.position ASC, ml.position ASC
