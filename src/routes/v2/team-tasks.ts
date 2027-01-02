@@ -99,10 +99,16 @@ async function transcribeWithGroqIfConfigured(
   }
 
   try {
-    const baseUrl = (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(
-      /\/+$/,
-      ""
-    );
+    const rawBaseUrl = (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1")
+      .trim()
+      .replace(/\/+$/, "");
+    // Normalize if env var is set to bare "https://api.groq.com" without "/openai/v1"
+    const baseUrl =
+      rawBaseUrl.endsWith("/openai/v1")
+        ? rawBaseUrl
+        : rawBaseUrl.includes("api.groq.com") && !rawBaseUrl.includes("/openai")
+        ? `${rawBaseUrl}/openai/v1`
+        : rawBaseUrl;
     const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
     const form = new FormData();
     const blob = new Blob([new Uint8Array(buffer)], { type: cleanMime });
@@ -199,8 +205,14 @@ async function storeAudioAndInsertRow(params: {
     tx = await transcribeWithGroqIfConfigured(buffer, mimeType, filename);
     if (tx.status !== "ready") {
       const fallbackTx = await transcribeAudioWithGeminiFallback(buffer, mimeType);
-      if (fallbackTx.status === "ready" || tx.status === "none") {
+      if (fallbackTx.status === "ready") {
         tx = fallbackTx;
+      } else {
+        tx = {
+          text: null,
+          status: tx.status === "none" ? fallbackTx.status : "failed",
+          error: [tx.error, fallbackTx.error].filter(Boolean).join(" || ").slice(0, 480) || null,
+        };
       }
     }
     transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
@@ -263,8 +275,14 @@ async function processVoiceTaskInBackground(params: {
         params.buffer,
         params.mimeType
       );
-      if (fallbackTx.status === "ready" || tx.status === "none") {
+      if (fallbackTx.status === "ready") {
         tx = fallbackTx;
+      } else {
+        tx = {
+          text: null,
+          status: tx.status === "none" ? fallbackTx.status : "failed",
+          error: [tx.error, fallbackTx.error].filter(Boolean).join(" || ").slice(0, 480) || null,
+        };
       }
     }
 
@@ -364,8 +382,14 @@ async function processVoiceUpdateInBackground(params: {
         params.buffer,
         params.mimeType
       );
-      if (fallbackTx.status === "ready" || tx.status === "none") {
+      if (fallbackTx.status === "ready") {
         tx = fallbackTx;
+      } else {
+        tx = {
+          text: null,
+          status: tx.status === "none" ? fallbackTx.status : "failed",
+          error: [tx.error, fallbackTx.error].filter(Boolean).join(" || ").slice(0, 480) || null,
+        };
       }
     }
 
