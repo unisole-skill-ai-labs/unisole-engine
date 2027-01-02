@@ -17,6 +17,113 @@ function normalizeChannel(raw: unknown): "MENTOR" | "ADMIN" | null {
   return null;
 }
 
+async function ensureGroupChatTable(): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.batch_group_messages (
+      id VARCHAR(64) PRIMARY KEY,
+      batch_id VARCHAR(64) NOT NULL,
+      sender_user_id VARCHAR(64) NOT NULL,
+      sender_role VARCHAR(16) NOT NULL,
+      text TEXT NOT NULL,
+      attachment_label VARCHAR(512),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_batch_group_messages_batch_time
+      ON public.batch_group_messages (batch_id, created_at ASC);
+  `);
+}
+
+// GET /api/v2/batches/:batchId/group-chat — Shared batch group chat (Mentor + Students; Admin read-only)
+v2CommsRouter.get(
+  "/group-chat",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await ensureGroupChatTable();
+
+    const [{ members }, msgsRes] = await Promise.all([
+      batchesService.getRoster(batchId),
+      pool.query(
+        `SELECT gm.id,
+                gm.batch_id AS "batchId",
+                gm.sender_user_id AS "senderUserId",
+                COALESCE(u.name, CASE WHEN UPPER(gm.sender_role) = 'MENTOR' THEN 'Mentor' ELSE 'Student' END) AS "senderName",
+                LOWER(gm.sender_role) AS "senderRole",
+                gm.text,
+                gm.attachment_label AS "attachmentLabel",
+                gm.created_at AS "sentAtIso"
+         FROM public.batch_group_messages gm
+         LEFT JOIN public.users u ON u.id = gm.sender_user_id
+         WHERE gm.batch_id = $1
+         ORDER BY gm.created_at ASC, gm.id ASC
+         LIMIT 500`,
+        [batchId]
+      ),
+    ]);
+
+    res.json({
+      batchId,
+      memberCount: members.length + 1,
+      readOnly: isAdminUser(req.user),
+      messages: msgsRes.rows,
+    });
+  })
+);
+
+// POST /api/v2/batches/:batchId/group-chat — Assigned Mentor can post; Admin is read-only
+v2CommsRouter.post(
+  "/group-chat",
+  blockDuringImpersonation("Batch group chat message"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    if (isAdminUser(req.user)) {
+      throw new ForbiddenError("Admins have read-only access to batch group chat.");
+    }
+    const text = String(req.body?.text || "").trim();
+    const attachmentLabel =
+      typeof req.body?.attachmentLabel === "string"
+        ? req.body.attachmentLabel.trim().slice(0, 500) || null
+        : null;
+    if (!text) {
+      throw new ValidationError("Message text is required.");
+    }
+    await ensureGroupChatTable();
+
+    const id = `grp_${crypto.randomBytes(8).toString("hex")}`;
+    const ins = await pool.query(
+      `INSERT INTO public.batch_group_messages (id, batch_id, sender_user_id, sender_role, text, attachment_label)
+       VALUES ($1, $2, $3, 'MENTOR', $4, $5)
+       RETURNING id, batch_id AS "batchId", sender_user_id AS "senderUserId",
+                 'mentor' AS "senderRole", text, attachment_label AS "attachmentLabel",
+                 created_at AS "sentAtIso"`,
+      [id, batchId, req.user!.id, text, attachmentLabel]
+    );
+    res.status(201).json({
+      message: {
+        ...ins.rows[0],
+        senderName: req.user!.name || "Mentor",
+      },
+    });
+  })
+);
+
+// DELETE /api/v2/batches/:batchId/group-chat/:messageId — Mentor or Admin moderation
+v2CommsRouter.delete(
+  "/group-chat/:messageId",
+  blockDuringImpersonation("Delete group chat message"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId, messageId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await ensureGroupChatTable();
+    const del = await pool.query(
+      `DELETE FROM public.batch_group_messages WHERE id = $1 AND batch_id = $2 RETURNING id`,
+      [messageId, batchId]
+    );
+    res.json({ success: true, deleted: (del.rowCount || 0) > 0, id: messageId });
+  })
+);
+
 // GET /api/v2/batches/:batchId/inbox — Recent threads per student (Mentor sees only MENTOR doubts; Admin sees BOTH)
 v2CommsRouter.get(
   "/inbox",
