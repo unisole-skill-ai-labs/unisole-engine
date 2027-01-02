@@ -138,6 +138,127 @@ v2CommsRouter.get(
   })
 );
 
+// GET /api/v2/batches/:batchId/inbox/students/:studentId/telegram
+// Read-only Telegram / Admin / Bot message log for the assigned mentor (or admin/supervisor).
+// NEVER marks messages as read and NEVER exposes student phone numbers.
+v2CommsRouter.get(
+  "/inbox/students/:studentId/telegram",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { batchId, studentId } = req.params;
+    await assertBatchAccess(req.user, batchId);
+    await assertStudentInBatch(studentId, batchId);
+
+    const userRes = await pool.query<{
+      id: string;
+      telegram_chat_id: string | null;
+      telegram_username: string | null;
+    }>(
+      `SELECT id, telegram_chat_id, telegram_username
+       FROM public.users
+       WHERE id = $1
+       LIMIT 1`,
+      [studentId]
+    );
+    const stuRow = userRes.rows[0];
+    const telegramVerified = Boolean(stuRow?.telegram_chat_id);
+    const telegramHandle = stuRow?.telegram_username
+      ? `@${stuRow.telegram_username.replace(/^@/, "")}`
+      : null;
+
+    const msgsRes = await pool.query(
+      `SELECT bm.id,
+              bm.batch_id AS "batchId",
+              bm.student_id AS "studentId",
+              bm.sender_user_id AS "senderUserId",
+              UPPER(bm.sender_role) AS "senderRole",
+              CASE
+                WHEN UPPER(bm.sender_role) = 'BOT' THEN 'Unisole Bot'
+                WHEN UPPER(bm.sender_role) = 'ADMIN' THEN COALESCE(u.name, 'Admin Team')
+                ELSE COALESCE(u.name, 'User')
+              END AS "senderName",
+              UPPER(bm.channel) AS channel,
+              bm.text,
+              bm.created_at AS "sentAt",
+              bm.delivered_at AS "deliveredAt",
+              bm.read_at AS "readAt",
+              bm.telegram_message_id::int AS "telegramMessageId",
+              bm.delivery_error AS "deliveryError",
+              CASE
+                WHEN bm.delivery_error IS NOT NULL THEN 'failed'
+                WHEN bm.read_at IS NOT NULL THEN 'read'
+                WHEN bm.delivered_at IS NOT NULL THEN 'delivered'
+                ELSE 'sent'
+              END AS status
+       FROM public.batch_messages bm
+       LEFT JOIN public.users u ON u.id = bm.sender_user_id
+       WHERE bm.student_id = $1
+         AND UPPER(bm.channel) IN ('ADMIN', 'TELEGRAM')
+       ORDER BY bm.created_at ASC, bm.id ASC`,
+      [studentId]
+    );
+
+    // Also include batch broadcasts / notices that aren't already logged in batch_messages
+    // so In-App + Telegram broadcasts appear ONCE (not duplicated).
+    const noticeRes = await pool
+      .query(
+        `SELECT 'ntc_' || n.id AS id,
+                COALESCE(n.batch_id, $2) AS "batchId",
+                $1 AS "studentId",
+                n.sender_id AS "senderUserId",
+                'BOT' AS "senderRole",
+                COALESCE(u.name, 'Unisole Broadcast') || ' (' || COALESCE(n.channel, 'In-App') || ')' AS "senderName",
+                'TELEGRAM' AS channel,
+                CASE
+                  WHEN COALESCE(n.title, '') <> '' THEN n.title || E'\n' || n.body
+                  ELSE n.body
+                END AS text,
+                n.created_at AS "sentAt",
+                n.created_at AS "deliveredAt",
+                nr.read_at AS "readAt",
+                NULL::int AS "telegramMessageId",
+                NULL::text AS "deliveryError",
+                CASE
+                  WHEN nr.read_at IS NOT NULL THEN 'read'
+                  ELSE 'delivered'
+                END AS status
+         FROM public.notices n
+         LEFT JOIN public.users u ON u.id = n.sender_id
+         LEFT JOIN public.notice_reads nr ON nr.notice_id = n.id AND nr.user_id = $1
+         WHERE n.is_active = true
+           AND (n.batch_id = $2 OR n.batch_id IS NULL)
+           AND 'STUDENT' = ANY(n.target_roles)
+           AND NOT EXISTS (
+             SELECT 1 FROM public.batch_messages bm
+             WHERE bm.student_id = $1
+               AND UPPER(bm.channel) = 'TELEGRAM'
+               AND TRIM(bm.text) = TRIM(
+                 CASE
+                   WHEN COALESCE(n.title, '') <> '' THEN n.title || E'\n' || n.body
+                   ELSE n.body
+                 END
+               )
+               AND ABS(EXTRACT(EPOCH FROM (bm.created_at - n.created_at))) < 120
+           )
+         ORDER BY n.created_at ASC`,
+        [studentId, batchId]
+      )
+      .catch(() => ({ rows: [] as any[] }));
+
+    const merged = [...msgsRes.rows, ...noticeRes.rows].sort((a, b) =>
+      String(a.sentAt || "").localeCompare(String(b.sentAt || ""))
+    );
+
+    res.json({
+      studentId,
+      batchId,
+      telegramVerified,
+      telegramHandle,
+      readOnly: true,
+      messages: merged,
+    });
+  })
+);
+
 // POST /api/v2/batches/:batchId/inbox/students/:studentId
 v2CommsRouter.post(
   "/inbox/students/:studentId",

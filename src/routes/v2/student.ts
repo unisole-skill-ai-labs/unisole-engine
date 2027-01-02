@@ -364,14 +364,10 @@ v2StudentRouter.post(
   })
 );
 
-// GET /api/v2/student/chat
+// GET /api/v2/student/chat — Students in LMS Mentor Chat ONLY see MENTOR channel messages
 v2StudentRouter.get(
   "/chat",
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const rawCh = String(req.query.channel || "").trim().toUpperCase();
-    const channelFilter = rawCh === "MENTOR" || rawCh === "ADMIN" ? rawCh : null;
-    const params: any[] = [req.user!.id];
-    const chClause = channelFilter ? `AND bm.channel = $${params.push(channelFilter)}` : "";
     const result = await pool.query(
       `SELECT bm.id, bm.batch_id AS "batchId", bm.sender_role AS "senderRole",
               bm.channel,
@@ -385,25 +381,22 @@ v2StudentRouter.get(
               END AS status
        FROM public.batch_messages bm
        LEFT JOIN public.users u ON u.id = bm.sender_user_id
-       WHERE bm.student_id = $1 ${chClause}
+       WHERE bm.student_id = $1
+         AND UPPER(bm.channel) = 'MENTOR'
        ORDER BY bm.created_at ASC, bm.id ASC`,
-      params
+      [req.user!.id]
     );
     res.json({ messages: result.rows });
   })
 );
 
-// POST /api/v2/student/chat — Blocked during Masquerade (channel: MENTOR = subject doubt, ADMIN = other support)
+// POST /api/v2/student/chat — Blocked during Masquerade (always posts to MENTOR channel from LMS)
 v2StudentRouter.post(
   "/chat",
   blockDuringImpersonation("Student chat"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
     const batchId = String(req.body?.batchId || "").trim();
     const text = String(req.body?.text || "").trim();
-    const rawCh = req.body?.channel === undefined ? "MENTOR" : String(req.body.channel).trim().toUpperCase();
-    if (rawCh !== "MENTOR" && rawCh !== "ADMIN") {
-      throw new ValidationError("channel must be MENTOR or ADMIN.");
-    }
     const attachmentLabel =
       typeof req.body?.attachmentLabel === "string"
         ? req.body.attachmentLabel.trim() || null
@@ -418,17 +411,17 @@ v2StudentRouter.post(
     const ins = await pool.query(
       `INSERT INTO public.batch_messages
          (id, batch_id, student_id, sender_user_id, sender_role, channel, text, attachment_label, delivered_at)
-       VALUES ($1, $2, $3, $3, 'STUDENT', $4, $5, $6, NOW())
+       VALUES ($1, $2, $3, $3, 'STUDENT', 'MENTOR', $4, $5, NOW())
        RETURNING id, batch_id AS "batchId", sender_role AS "senderRole", channel, text,
                  attachment_label AS "attachmentLabel", created_at AS "sentAt",
                  delivered_at AS "deliveredAt", read_at AS "readAt", 'delivered' AS status`,
-      [id, batchId, req.user!.id, rawCh, text, attachmentLabel]
+      [id, batchId, req.user!.id, text, attachmentLabel]
     );
     res.status(201).json({ message: ins.rows[0] });
   })
 );
 
-// POST /api/v2/student/chat/read — Mark incoming staff messages read for student
+// POST /api/v2/student/chat/read — Mark incoming MENTOR messages read for student
 v2StudentRouter.post(
   "/chat/read",
   blockDuringImpersonation("Mark chat read"),
@@ -441,6 +434,7 @@ v2StudentRouter.post(
        SET read_at = NOW(),
            delivered_at = COALESCE(delivered_at, NOW())
        WHERE student_id = $1
+         AND UPPER(channel) = 'MENTOR'
          AND sender_role <> 'STUDENT'
          AND read_at IS NULL
          ${batchClause}`,
