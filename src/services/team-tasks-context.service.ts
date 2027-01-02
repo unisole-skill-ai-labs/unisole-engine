@@ -198,3 +198,47 @@ export async function generateTitleAndNoteFromTranscript(params: {
     return null;
   }
 }
+
+const UpdateSummarySchema = z.object({
+  summary: z.string().min(3).max(800),
+});
+
+/**
+ * Summarizes a voice update transcript into a crisp, readable update message
+ * (1–3 sentences) so team members don't have to replay long voice notes.
+ */
+export async function summarizeUpdateTranscript(params: {
+  transcript: string;
+  taskTitle?: string | null;
+}): Promise<{ summary: string; provider: string } | null> {
+  const transcript = String(params.transcript || "").trim();
+  if (!transcript) return null;
+
+  try {
+    const context = await getTeamTasksBusinessContext();
+    const result = await generateStructuredWithFallback(
+      {
+        systemPrompt: [
+          "You are a concise operations assistant for Unisole.",
+          context,
+          "Summarize this spoken task progress update into 1 to 3 crisp English sentences. Highlight what was done, any blocker, and the next step/decision if mentioned. Preserve names, numbers, and links. Return valid JSON only.",
+        ].join("\n\n"),
+        userPrompt: JSON.stringify({
+          taskTitle: params.taskTitle || "",
+          voiceUpdateTranscript: transcript,
+          requiredJsonShape: { summary: "string" },
+        }),
+        temperature: 0.2,
+      },
+      UpdateSummarySchema
+    );
+
+    return {
+      summary: result.data.summary.trim(),
+      provider: result.provider,
+    };
+  } catch (err) {
+    console.warn("[team-tasks] Update summary generation failed:", err);
+    return null;
+  }
+}

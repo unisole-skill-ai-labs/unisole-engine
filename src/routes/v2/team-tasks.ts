@@ -22,6 +22,7 @@ import {
   generateTitleAndNoteFromTranscript,
   getTeamTasksBusinessContext,
   invalidateTeamTasksBusinessContextCache,
+  summarizeUpdateTranscript,
   transcribeAudioWithGeminiFallback,
 } from "../../services/team-tasks-context.service";
 import { isAdminUser } from "./authz";
@@ -299,6 +300,98 @@ async function processVoiceTaskInBackground(params: {
     }
   } catch (err) {
     console.warn("[team-tasks] Background voice processing failed:", err);
+    await pool
+      .query(
+        `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
+        [params.audioId]
+      )
+      .catch(() => {});
+  }
+}
+
+async function loadStoredAudioBuffer(
+  storageProvider: string,
+  storageKey: string
+): Promise<Buffer> {
+  if (storageProvider === "local") {
+    const safeName = path.basename(String(storageKey));
+    const filePath = path.join(LOCAL_AUDIO_DIR, safeName);
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundError("Audio file missing on disk.");
+    }
+    return fs.readFileSync(filePath);
+  }
+  const storage = getStorageProviderForRecord(storageProvider, storageKey);
+  const streamed = await storage.streamFile(storageKey);
+  const chunks: Buffer[] = [];
+  for await (const chunk of streamed.stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function processVoiceUpdateInBackground(params: {
+  updateId: string;
+  taskId: string;
+  audioId: string;
+  buffer: Buffer;
+  mimeType: string;
+  filename: string;
+  rawText: string | null;
+}): Promise<void> {
+  try {
+    let tx = await transcribeWithGroqIfConfigured(
+      params.buffer,
+      params.mimeType,
+      params.filename
+    );
+    if (tx.status !== "ready") {
+      const fallbackTx = await transcribeAudioWithGeminiFallback(
+        params.buffer,
+        params.mimeType
+      );
+      if (fallbackTx.status === "ready" || tx.status === "none") {
+        tx = fallbackTx;
+      }
+    }
+
+    const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
+    await pool.query(
+      `UPDATE public.team_task_v2_audio
+       SET transcript = $2, transcript_status = $3, transcribed_at = $4
+       WHERE id = $1`,
+      [params.audioId, tx.text, tx.status, transcribedAt]
+    );
+
+    if (tx.status === "ready" && tx.text) {
+      const taskRes = await pool.query<{ title: string }>(
+        `SELECT title FROM public.team_task_v2_tasks WHERE id = $1 LIMIT 1`,
+        [params.taskId]
+      );
+      const summarized = await summarizeUpdateTranscript({
+        transcript: tx.text,
+        taskTitle: taskRes.rows[0]?.title || null,
+      });
+      const aiText = summarized?.summary || tx.text;
+      const nextText = params.rawText
+        ? params.rawText.includes(aiText)
+          ? params.rawText
+          : `${params.rawText}\n\n${aiText}`
+        : aiText;
+
+      await pool.query(
+        `UPDATE public.team_task_v2_updates
+         SET text = $2, updated_at = now()
+         WHERE id = $1`,
+        [params.updateId, nextText]
+      );
+      await pool.query(
+        `UPDATE public.team_task_v2_tasks SET updated_at = now() WHERE id = $1`,
+        [params.taskId]
+      );
+    }
+  } catch (err) {
+    console.warn("[team-tasks] Background voice update processing failed:", err);
     await pool
       .query(
         `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
@@ -901,14 +994,21 @@ v2TeamTasksRouter.post(
 
     let audioId: string | null = null;
     let audioRecord: any = undefined;
+    let storedAudioMeta: { buffer: Buffer; mimeType: string; filename: string } | null = null;
     if (audioBase64) {
       const stored = await storeAudioAndInsertRow({
         audioBase64,
         mimeType: req.body?.audioMimeType,
         durationSec: req.body?.audioDurationSec,
+        skipSyncTranscription: true,
       });
       audioId = stored.id;
       audioRecord = serializeAudioRow(stored.record);
+      storedAudioMeta = {
+        buffer: stored.buffer,
+        mimeType: stored.mimeType,
+        filename: stored.filename,
+      };
     }
 
     const id = makeId("u");
@@ -923,6 +1023,20 @@ v2TeamTasksRouter.post(
       taskId,
     ]);
 
+    if (audioId && storedAudioMeta) {
+      setImmediate(() => {
+        void processVoiceUpdateInBackground({
+          updateId: id,
+          taskId,
+          audioId: audioId!,
+          buffer: storedAudioMeta!.buffer,
+          mimeType: storedAudioMeta!.mimeType,
+          filename: storedAudioMeta!.filename,
+          rawText: text,
+        });
+      });
+    }
+
     const u = insertRes.rows[0];
     res.status(201).json({
       id: u.id,
@@ -936,9 +1050,68 @@ v2TeamTasksRouter.post(
   })
 );
 
-// POST /api/v2/admin/team-tasks/tasks/:taskId/ai-breakdown
+// POST /api/v2/admin/team-tasks/tasks/:taskId/retranscribe
 v2TeamTasksRouter.post(
-  "/tasks/:taskId/ai-breakdown",
+  "/tasks/:taskId/retranscribe",
+  asyncHandler(async (req: CustomRequest, res) => {
+    assertAdmin(req);
+    const { taskId } = req.params;
+    const applyDraft = req.body?.applyDraft !== false;
+
+    const taskRes = await pool.query(
+      `SELECT t.id, t.title, t.note, t.audio_id AS "audioId",
+              a.storage_provider AS "storageProvider",
+              a.storage_key AS "storageKey",
+              a.mime_type AS "mimeType"
+       FROM public.team_task_v2_tasks t
+       JOIN public.team_task_v2_audio a ON a.id = t.audio_id
+       WHERE t.id = $1 LIMIT 1`,
+      [taskId]
+    );
+    const rec = taskRes.rows[0];
+    if (!rec) throw new NotFoundError("Task voice note not found.");
+
+    await pool.query(
+      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing' WHERE id = $1`,
+      [rec.audioId]
+    );
+
+    const ext = mimeToExt(rec.mimeType || "audio/webm");
+    const filename = `${rec.audioId}.${ext}`;
+    const isPlaceholderTitle = /^Voice task\s*\(\d+:\d+\)$/i.test(String(rec.title || "").trim());
+
+    setImmediate(() => {
+      void (async () => {
+        try {
+          const buffer = await loadStoredAudioBuffer(rec.storageProvider, rec.storageKey);
+          await processVoiceTaskInBackground({
+            taskId: rec.id,
+            audioId: rec.audioId,
+            buffer,
+            mimeType: rec.mimeType || "audio/webm",
+            filename,
+            rawTitle: applyDraft && isPlaceholderTitle ? "" : rec.title,
+            rawNote: applyDraft ? null : rec.note || null,
+          });
+        } catch (err) {
+          console.warn("[team-tasks] Task retranscribe failed:", err);
+          await pool
+            .query(
+              `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
+              [rec.audioId]
+            )
+            .catch(() => {});
+        }
+      })();
+    });
+
+    res.status(202).json({ ok: true, transcriptStatus: "processing" });
+  })
+);
+
+// POST /api/v2/admin/team-tasks/tasks/:taskId/ai-draft — generate clean Title & Note from existing transcript
+v2TeamTasksRouter.post(
+  "/tasks/:taskId/ai-draft",
   asyncHandler(async (req: CustomRequest, res) => {
     assertAdmin(req);
     const { taskId } = req.params;
@@ -951,6 +1124,109 @@ v2TeamTasksRouter.post(
     );
     const task = taskRes.rows[0];
     if (!task) throw new NotFoundError("Task not found.");
+    if (!task.transcript) {
+      throw new ValidationError("No voice transcript available yet. Re-transcribe the audio first.");
+    }
+
+    const draft = await generateTitleAndNoteFromTranscript({
+      transcript: task.transcript,
+      existingTitle: task.title || null,
+      existingNote: task.note || null,
+    });
+    if (!draft) {
+      throw new Error("Could not generate title & note from transcript. Please try again.");
+    }
+    res.json(draft);
+  })
+);
+
+// POST /api/v2/admin/team-tasks/updates/:updateId/retranscribe
+v2TeamTasksRouter.post(
+  "/updates/:updateId/retranscribe",
+  asyncHandler(async (req: CustomRequest, res) => {
+    assertAdmin(req);
+    const { updateId } = req.params;
+
+    const upRes = await pool.query(
+      `SELECT u.id, u.task_id AS "taskId", u.text, u.audio_id AS "audioId",
+              a.storage_provider AS "storageProvider",
+              a.storage_key AS "storageKey",
+              a.mime_type AS "mimeType"
+       FROM public.team_task_v2_updates u
+       JOIN public.team_task_v2_audio a ON a.id = u.audio_id
+       WHERE u.id = $1 LIMIT 1`,
+      [updateId]
+    );
+    const rec = upRes.rows[0];
+    if (!rec) throw new NotFoundError("Update voice note not found.");
+
+    await pool.query(
+      `UPDATE public.team_task_v2_audio SET transcript_status = 'processing' WHERE id = $1`,
+      [rec.audioId]
+    );
+
+    const ext = mimeToExt(rec.mimeType || "audio/webm");
+    const filename = `${rec.audioId}.${ext}`;
+
+    setImmediate(() => {
+      void (async () => {
+        try {
+          const buffer = await loadStoredAudioBuffer(rec.storageProvider, rec.storageKey);
+          await processVoiceUpdateInBackground({
+            updateId: rec.id,
+            taskId: rec.taskId,
+            audioId: rec.audioId,
+            buffer,
+            mimeType: rec.mimeType || "audio/webm",
+            filename,
+            rawText: rec.text || null,
+          });
+        } catch (err) {
+          console.warn("[team-tasks] Update retranscribe failed:", err);
+          await pool
+            .query(
+              `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
+              [rec.audioId]
+            )
+            .catch(() => {});
+        }
+      })();
+    });
+
+    res.status(202).json({ ok: true, transcriptStatus: "processing" });
+  })
+);
+
+// POST /api/v2/admin/team-tasks/tasks/:taskId/ai-breakdown
+v2TeamTasksRouter.post(
+  "/tasks/:taskId/ai-breakdown",
+  asyncHandler(async (req: CustomRequest, res) => {
+    assertAdmin(req);
+    const { taskId } = req.params;
+    const [taskRes, updatesRes] = await Promise.all([
+      pool.query(
+        `SELECT t.title, t.note, a.transcript
+         FROM public.team_task_v2_tasks t
+         LEFT JOIN public.team_task_v2_audio a ON a.id = t.audio_id
+         WHERE t.id = $1 LIMIT 1`,
+        [taskId]
+      ),
+      pool.query(
+        `SELECT u.text, a.transcript
+         FROM public.team_task_v2_updates u
+         LEFT JOIN public.team_task_v2_audio a ON a.id = u.audio_id
+         WHERE u.task_id = $1
+         ORDER BY u.created_at DESC
+         LIMIT 5`,
+        [taskId]
+      ),
+    ]);
+    const task = taskRes.rows[0];
+    if (!task) throw new NotFoundError("Task not found.");
+    const updateNotes = updatesRes.rows
+      .map((u: any) => u.text || u.transcript || "")
+      .filter(Boolean)
+      .slice(0, 5);
 
     const businessContext = await getTeamTasksBusinessContext();
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -960,12 +1236,13 @@ v2TeamTasksRouter.post(
           systemPrompt: [
             "You are a concise engineering & ops assistant for Unisole.",
             businessContext,
-            "Break down the given task (using its title, structured note, and voice transcript) into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
+            "Break down the given task (using its title, structured note, voice transcript, and recent progress updates) into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
           ].join("\n\n"),
           userPrompt: JSON.stringify({
             title: task.title,
             note: task.note || "",
             voiceTranscript: task.transcript || "",
+            recentUpdates: updateNotes,
             requiredJsonShape: {
               polishedTitle: "string",
               subtasks: ["string", "string", "string"],
