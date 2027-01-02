@@ -108,11 +108,19 @@ async function transcribeWithGroqIfConfigured(
     form.append("model", process.env.GROQ_WHISPER_MODEL || "whisper-large-v3-turbo");
     form.append("response_format", "json");
 
-    const resp = await fetch(`${baseUrl}/audio/transcriptions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let resp: Response;
+    try {
+      resp = await fetch(`${baseUrl}/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!resp.ok) {
       console.warn("[team-tasks] Groq Whisper transcription failed:", resp.status);
@@ -131,7 +139,8 @@ async function storeAudioAndInsertRow(params: {
   audioBase64: string;
   mimeType?: string;
   durationSec?: number;
-}): Promise<{ id: string; record: any }> {
+  skipSyncTranscription?: boolean;
+}): Promise<{ id: string; record: any; buffer: Buffer; mimeType: string; filename: string }> {
   const mimeType = String(params.mimeType || "audio/webm").trim().slice(0, 100);
   const durationSec = Math.max(0, Math.round(Number(params.durationSec) || 0));
   const buffer = decodeBase64Audio(params.audioBase64);
@@ -168,14 +177,21 @@ async function storeAudioAndInsertRow(params: {
     storageKey = filename;
   }
 
-  let tx = await transcribeWithGroqIfConfigured(buffer, mimeType, filename);
-  if (tx.status !== "ready") {
-    const fallbackTx = await transcribeAudioWithGeminiFallback(buffer, mimeType);
-    if (fallbackTx.status === "ready" || tx.status === "none") {
-      tx = fallbackTx;
+  let tx: { text: string | null; status: "ready" | "none" | "failed" | "processing" } = {
+    text: null,
+    status: "processing",
+  };
+  let transcribedAt: string | null = null;
+  if (!params.skipSyncTranscription) {
+    tx = await transcribeWithGroqIfConfigured(buffer, mimeType, filename);
+    if (tx.status !== "ready") {
+      const fallbackTx = await transcribeAudioWithGeminiFallback(buffer, mimeType);
+      if (fallbackTx.status === "ready" || tx.status === "none") {
+        tx = fallbackTx;
+      }
     }
+    transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
   }
-  const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
 
   const insertRes = await pool.query(
     `INSERT INTO public.team_task_v2_audio (
@@ -206,7 +222,90 @@ async function storeAudioAndInsertRow(params: {
     ]
   );
 
-  return { id: audioId, record: insertRes.rows[0] };
+  return { id: audioId, record: insertRes.rows[0], buffer, mimeType, filename };
+}
+
+/**
+ * Background fire-and-forget voice pipeline so POST /tasks responds in <500ms
+ * and never triggers 504 Gateway Timeouts.
+ */
+async function processVoiceTaskInBackground(params: {
+  taskId: string;
+  audioId: string;
+  buffer: Buffer;
+  mimeType: string;
+  filename: string;
+  rawTitle: string;
+  rawNote: string | null;
+}): Promise<void> {
+  try {
+    let tx = await transcribeWithGroqIfConfigured(
+      params.buffer,
+      params.mimeType,
+      params.filename
+    );
+    if (tx.status !== "ready") {
+      const fallbackTx = await transcribeAudioWithGeminiFallback(
+        params.buffer,
+        params.mimeType
+      );
+      if (fallbackTx.status === "ready" || tx.status === "none") {
+        tx = fallbackTx;
+      }
+    }
+
+    const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
+    await pool.query(
+      `UPDATE public.team_task_v2_audio
+       SET transcript = $2, transcript_status = $3, transcribed_at = $4
+       WHERE id = $1`,
+      [params.audioId, tx.text, tx.status, transcribedAt]
+    );
+
+    if (tx.status === "ready" && tx.text) {
+      const draft = await generateTitleAndNoteFromTranscript({
+        transcript: tx.text,
+        existingTitle: params.rawTitle || null,
+        existingNote: params.rawNote || null,
+      });
+
+      let nextTitle: string | null = null;
+      let nextNote: string | null = null;
+
+      if (draft) {
+        if (!params.rawTitle && draft.title) {
+          nextTitle = draft.title;
+        }
+        if (!params.rawNote && draft.note) {
+          nextNote = draft.note;
+        } else if (params.rawNote && draft.note && !params.rawNote.includes(draft.note)) {
+          nextNote = `${params.rawNote}\n\n${draft.note}`;
+        }
+      } else if (!params.rawNote) {
+        nextNote = tx.text;
+      }
+
+      if (nextTitle || nextNote) {
+        await pool.query(
+          `UPDATE public.team_task_v2_tasks
+           SET title = COALESCE($2, title),
+               note = COALESCE($3, note),
+               updated_at = now()
+           WHERE id = $1`,
+          [params.taskId, nextTitle, nextNote]
+        );
+        invalidateTeamTasksBusinessContextCache();
+      }
+    }
+  } catch (err) {
+    console.warn("[team-tasks] Background voice processing failed:", err);
+    await pool
+      .query(
+        `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
+        [params.audioId]
+      )
+      .catch(() => {});
+  }
 }
 
 function serializeAudioRow(row: any) {
@@ -452,45 +551,31 @@ v2TeamTasksRouter.post(
 
     let audioId: string | null = null;
     let audioRecord: any = undefined;
+    let storedAudioMeta: { buffer: Buffer; mimeType: string; filename: string } | null = null;
     if (audioBase64) {
       const stored = await storeAudioAndInsertRow({
         audioBase64,
         mimeType: req.body?.audioMimeType,
         durationSec: req.body?.audioDurationSec,
+        skipSyncTranscription: true,
       });
       audioId = stored.id;
       audioRecord = serializeAudioRow(stored.record);
+      storedAudioMeta = {
+        buffer: stored.buffer,
+        mimeType: stored.mimeType,
+        filename: stored.filename,
+      };
     }
 
     const bucket = inferBucket(false, assigneeId);
     const durationSec = Math.max(0, Math.round(Number(req.body?.audioDurationSec) || 0));
-    let title =
+    const title =
       rawTitle ||
       `Voice task (${Math.floor(durationSec / 60)}:${(durationSec % 60)
         .toString()
         .padStart(2, "0")})`;
-    let finalNote = note;
-
-    // Auto-generate clean Title + Note from voice transcript using central business context
-    if (audioRecord?.transcript) {
-      const draft = await generateTitleAndNoteFromTranscript({
-        transcript: audioRecord.transcript,
-        existingTitle: rawTitle || null,
-        existingNote: note || null,
-      });
-      if (draft) {
-        if (!rawTitle && draft.title) {
-          title = draft.title;
-        }
-        if (!note && draft.note) {
-          finalNote = draft.note;
-        } else if (note && draft.note && !note.includes(draft.note)) {
-          finalNote = `${note}\n\n${draft.note}`;
-        }
-      } else if (!finalNote) {
-        finalNote = audioRecord.transcript;
-      }
-    }
+    const finalNote = note;
 
     const orderRes = await pool.query<{ nextOrder: number }>(
       `SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS "nextOrder"
@@ -523,6 +608,21 @@ v2TeamTasksRouter.post(
     invalidateTeamTasksBusinessContextCache();
 
     const t = insertRes.rows[0];
+    // Fire-and-forget AI transcription + Title/Note enrichment (never blocks HTTP response!)
+    if (audioId && storedAudioMeta) {
+      setImmediate(() => {
+        void processVoiceTaskInBackground({
+          taskId: t.id,
+          audioId: audioId!,
+          buffer: storedAudioMeta!.buffer,
+          mimeType: storedAudioMeta!.mimeType,
+          filename: storedAudioMeta!.filename,
+          rawTitle,
+          rawNote: note,
+        });
+      });
+    }
+
     res.status(201).json({
       id: t.id,
       title: t.title,
@@ -853,26 +953,37 @@ v2TeamTasksRouter.post(
     if (!task) throw new NotFoundError("Task not found.");
 
     const businessContext = await getTeamTasksBusinessContext();
-    const result = await generateStructuredWithFallback(
-      {
-        systemPrompt: [
-          "You are a concise engineering & ops assistant for Unisole.",
-          businessContext,
-          "Break down the given task (using its title, structured note, and voice transcript) into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
-        ].join("\n\n"),
-        userPrompt: JSON.stringify({
-          title: task.title,
-          note: task.note || "",
-          voiceTranscript: task.transcript || "",
-          requiredJsonShape: {
-            polishedTitle: "string",
-            subtasks: ["string", "string", "string"],
-          },
-        }),
-        temperature: 0.2,
-      },
-      AiBreakdownSchema
-    );
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      generateStructuredWithFallback(
+        {
+          systemPrompt: [
+            "You are a concise engineering & ops assistant for Unisole.",
+            businessContext,
+            "Break down the given task (using its title, structured note, and voice transcript) into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
+          ].join("\n\n"),
+          userPrompt: JSON.stringify({
+            title: task.title,
+            note: task.note || "",
+            voiceTranscript: task.transcript || "",
+            requiredJsonShape: {
+              polishedTitle: "string",
+              subtasks: ["string", "string", "string"],
+            },
+          }),
+          temperature: 0.2,
+        },
+        AiBreakdownSchema
+      ),
+      new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(
+          () => reject(new Error("AI breakdown timed out. Please try again.")),
+          20000
+        );
+      }),
+    ]).finally(() => {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    });
 
     res.json({
       polishedTitle: result.data.polishedTitle,
