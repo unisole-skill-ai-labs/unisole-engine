@@ -103,14 +103,15 @@ async function transcribeWithGroqIfConfigured(
       /\/+$/,
       ""
     );
+    const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
     const form = new FormData();
-    const blob = new Blob([new Uint8Array(buffer)], { type: mimeType });
+    const blob = new Blob([new Uint8Array(buffer)], { type: cleanMime });
     form.append("file", blob, filename);
     form.append("model", process.env.GROQ_WHISPER_MODEL || "whisper-large-v3-turbo");
     form.append("response_format", "json");
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 20000);
     let resp: Response;
     try {
       resp = await fetch(`${baseUrl}/audio/transcriptions`, {
@@ -124,7 +125,13 @@ async function transcribeWithGroqIfConfigured(
     }
 
     if (!resp.ok) {
-      console.warn("[team-tasks] Groq Whisper transcription failed:", resp.status);
+      const errBody = await resp.text().catch(() => "");
+      console.warn("[team-tasks] Groq Whisper transcription failed:", {
+        status: resp.status,
+        mimeType: cleanMime,
+        filename,
+        message: errBody.slice(0, 260),
+      });
       return { text: null, status: "failed" };
     }
     const data = (await resp.json()) as { text?: string };
@@ -305,7 +312,7 @@ async function processVoiceTaskInBackground(params: {
         `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
         [params.audioId]
       )
-      .catch(() => {});
+      .catch(() => { });
   }
 }
 
@@ -397,7 +404,7 @@ async function processVoiceUpdateInBackground(params: {
         `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
         [params.audioId]
       )
-      .catch(() => {});
+      .catch(() => { });
   }
 }
 
@@ -777,8 +784,8 @@ v2TeamTasksRouter.patch(
       isDone && !existing.isDone
         ? new Date().toISOString()
         : !isDone
-        ? null
-        : existing.completedAt;
+          ? null
+          : existing.completedAt;
 
     const updatedRes = await pool.query(
       `UPDATE public.team_task_v2_tasks
@@ -932,8 +939,8 @@ v2TeamTasksRouter.patch(
       isDone && !existing.isDone
         ? new Date().toISOString()
         : !isDone
-        ? null
-        : existing.completedAt;
+          ? null
+          : existing.completedAt;
 
     const updated = await pool.query(
       `UPDATE public.team_task_v2_subtasks
@@ -1100,7 +1107,7 @@ v2TeamTasksRouter.post(
               `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
               [rec.audioId]
             )
-            .catch(() => {});
+            .catch(() => { });
         }
       })();
     });
@@ -1188,7 +1195,7 @@ v2TeamTasksRouter.post(
               `UPDATE public.team_task_v2_audio SET transcript_status = 'failed' WHERE id = $1`,
               [rec.audioId]
             )
-            .catch(() => {});
+            .catch(() => { });
         }
       })();
     });
