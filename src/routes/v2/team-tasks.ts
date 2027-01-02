@@ -18,6 +18,12 @@ import {
   getStorageProviderForRecord,
 } from "../../services/file-storage.service";
 import { generateStructuredWithFallback } from "../../services/llm";
+import {
+  generateTitleAndNoteFromTranscript,
+  getTeamTasksBusinessContext,
+  invalidateTeamTasksBusinessContextCache,
+  transcribeAudioWithGeminiFallback,
+} from "../../services/team-tasks-context.service";
 import { isAdminUser } from "./authz";
 
 export const v2TeamTasksRouter: Router = Router();
@@ -162,7 +168,13 @@ async function storeAudioAndInsertRow(params: {
     storageKey = filename;
   }
 
-  const tx = await transcribeWithGroqIfConfigured(buffer, mimeType, filename);
+  let tx = await transcribeWithGroqIfConfigured(buffer, mimeType, filename);
+  if (tx.status !== "ready") {
+    const fallbackTx = await transcribeAudioWithGeminiFallback(buffer, mimeType);
+    if (fallbackTx.status === "ready" || tx.status === "none") {
+      tx = fallbackTx;
+    }
+  }
   const transcribedAt = tx.status === "ready" ? new Date().toISOString() : null;
 
   const insertRes = await pool.query(
@@ -452,11 +464,33 @@ v2TeamTasksRouter.post(
 
     const bucket = inferBucket(false, assigneeId);
     const durationSec = Math.max(0, Math.round(Number(req.body?.audioDurationSec) || 0));
-    const title =
+    let title =
       rawTitle ||
       `Voice task (${Math.floor(durationSec / 60)}:${(durationSec % 60)
         .toString()
         .padStart(2, "0")})`;
+    let finalNote = note;
+
+    // Auto-generate clean Title + Note from voice transcript using central business context
+    if (audioRecord?.transcript) {
+      const draft = await generateTitleAndNoteFromTranscript({
+        transcript: audioRecord.transcript,
+        existingTitle: rawTitle || null,
+        existingNote: note || null,
+      });
+      if (draft) {
+        if (!rawTitle && draft.title) {
+          title = draft.title;
+        }
+        if (!note && draft.note) {
+          finalNote = draft.note;
+        } else if (note && draft.note && !note.includes(draft.note)) {
+          finalNote = `${note}\n\n${draft.note}`;
+        }
+      } else if (!finalNote) {
+        finalNote = audioRecord.transcript;
+      }
+    }
 
     const orderRes = await pool.query<{ nextOrder: number }>(
       `SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS "nextOrder"
@@ -484,8 +518,9 @@ v2TeamTasksRouter.post(
          created_at AS "createdAt",
          updated_at AS "updatedAt",
          completed_at AS "completedAt"`,
-      [id, title, note, assigneeId, createdById, bucket, sortOrder, dueDate, audioId]
+      [id, title, finalNote, assigneeId, createdById, bucket, sortOrder, dueDate, audioId]
     );
+    invalidateTeamTasksBusinessContextCache();
 
     const t = insertRes.rows[0];
     res.status(201).json({
@@ -817,10 +852,14 @@ v2TeamTasksRouter.post(
     const task = taskRes.rows[0];
     if (!task) throw new NotFoundError("Task not found.");
 
+    const businessContext = await getTeamTasksBusinessContext();
     const result = await generateStructuredWithFallback(
       {
-        systemPrompt:
-          "You are a concise engineering & ops assistant. Rewrite rough tasks into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
+        systemPrompt: [
+          "You are a concise engineering & ops assistant for Unisole.",
+          businessContext,
+          "Break down the given task (using its title, structured note, and voice transcript) into one clean English title and 3 to 5 small, concrete subtasks suitable for part-time junior team members. Return valid JSON only.",
+        ].join("\n\n"),
         userPrompt: JSON.stringify({
           title: task.title,
           note: task.note || "",
