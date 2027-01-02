@@ -2099,6 +2099,56 @@ export async function initializeDatabase() {
       console.warn("[DB-INIT] Warning initializing Team Tasks v2 tables:", ttErr);
     }
 
+    // 18b. Central Schedule & Calendar tables (Phase 2 — Single Source of Truth for batch schedules)
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS "public"."batch_schedule_series" (
+          "id" varchar(64) PRIMARY KEY,
+          "batch_id" varchar(50) NOT NULL UNIQUE REFERENCES "public"."internship_batches"("id") ON DELETE CASCADE,
+          "program" varchar(24) NOT NULL DEFAULT 'BCA',
+          "days" smallint[] NOT NULL DEFAULT '{0,1,2,3,4}'::smallint[],
+          "start_time" varchar(8) NOT NULL DEFAULT '18:00',
+          "end_time" varchar(8) NOT NULL DEFAULT '19:00',
+          "timezone" varchar(40) NOT NULL DEFAULT 'Asia/Kolkata',
+          "status" varchar(20) NOT NULL DEFAULT 'tbd',
+          "previous_time_label" varchar(80),
+          "note" text,
+          "meeting_hook_status" varchar(20) NOT NULL DEFAULT 'not_linked',
+          "updated_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_bss_batch_id" ON "public"."batch_schedule_series" ("batch_id");
+        CREATE INDEX IF NOT EXISTS "idx_bss_status" ON "public"."batch_schedule_series" ("status");
+
+        CREATE TABLE IF NOT EXISTS "public"."batch_schedule_exceptions" (
+          "id" varchar(64) PRIMARY KEY,
+          "series_id" varchar(64) NOT NULL REFERENCES "public"."batch_schedule_series"("id") ON DELETE CASCADE,
+          "exception_date" varchar(10) NOT NULL,
+          "day_index" smallint NOT NULL,
+          "status" varchar(20) NOT NULL,
+          "new_start_time" varchar(8),
+          "new_end_time" varchar(8),
+          "reason" text,
+          "created_by" varchar(50),
+          "created_at" timestamp with time zone NOT NULL DEFAULT now(),
+          CONSTRAINT "uq_bse_series_date" UNIQUE ("series_id", "exception_date")
+        );
+        CREATE INDEX IF NOT EXISTS "idx_bse_series_id" ON "public"."batch_schedule_exceptions" ("series_id");
+
+        CREATE TABLE IF NOT EXISTS "public"."batch_schedule_history" (
+          "id" varchar(64) PRIMARY KEY,
+          "series_id" varchar(64) NOT NULL REFERENCES "public"."batch_schedule_series"("id") ON DELETE CASCADE,
+          "actor_user_id" varchar(50),
+          "actor_name" varchar(160) NOT NULL,
+          "summary" text NOT NULL,
+          "created_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_bsh_series_created" ON "public"."batch_schedule_history" ("series_id", "created_at" DESC);
+      `);
+      console.log("[DB-INIT] ✅ Central Schedule & Calendar tables verified.");
+    } catch (schErr) {
+      console.warn("[DB-INIT] Warning initializing Central Schedule tables:", schErr);
+    }
+
     // 19. Seed LMS Demo Data (categories, demo user Aarav Sharma, progress, submissions)
     // Strictly skipped in production to ensure mock data never pollutes live environments
     if (!isProd) {
