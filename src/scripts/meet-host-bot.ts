@@ -103,10 +103,36 @@ async function runTriggerMode(meetUrl: string, profileDir: string, staySec: numb
         "Could not find 'Join now' button. Check if the Meet URL is valid and the host account is signed in."
       );
     }
-    log("Joined meeting! Waiting for Google auto-recording & auto-transcription to kick in...");
+    log("Joined meeting! Waiting until at least 1 other participant is present...");
 
-    // Hold inside the room briefly so Google triggers autoRecording + autoTranscription
-    await page.waitForTimeout(Math.max(staySec, 5) * 1000);
+    const maxWaitOtherMs = 5 * 60 * 1000;
+    const waitStart = Date.now();
+    let otherPresent = false;
+    while (Date.now() - waitStart < maxWaitOtherMs) {
+      const count = await page.evaluate(() => {
+        const peopleBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+          /people|show everyone|participants/i.test(b.getAttribute("aria-label") || b.textContent || "")
+        );
+        const txt = (peopleBtn?.getAttribute("aria-label") || peopleBtn?.textContent || "").trim();
+        const m = txt.match(/(\d+)/);
+        if (m) return parseInt(m[1], 10);
+        const participantEls = document.querySelectorAll("[data-participant-id]");
+        return participantEls.length || 1;
+      }).catch(() => 1);
+      if (count >= 2) {
+        otherPresent = true;
+        log(`Detected ${count} participants in call. Holding ${Math.max(staySec, 20)}s for recording/transcription...`);
+        break;
+      }
+      await page.waitForTimeout(5000);
+    }
+
+    if (otherPresent) {
+      // Hold briefly while real participant(s) are present so Google keeps recording after bot leaves
+      await page.waitForTimeout(Math.max(staySec, 20) * 1000);
+    } else {
+      log("No other participant joined within 5 min; leaving cleanly.");
+    }
 
     // Leave cleanly (recording & transcription continue while other participants remain!)
     const left = await tryClickButton(page, [/leave call/i], 5000);
