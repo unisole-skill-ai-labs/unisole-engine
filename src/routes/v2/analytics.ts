@@ -12,6 +12,18 @@ import {
   IncomingAnalyticsEvent,
 } from "../../services/analytics.service";
 import {
+  getTelemetryActivityTimeline,
+  getTelemetryApiLogs,
+  getTelemetryErrors,
+  getTelemetryOverview,
+  ingestApiLogsBatch,
+  ingestErrorEventsBatch,
+  listTelemetryUsers,
+  updateTelemetryErrorStatus,
+  IncomingApiLog,
+  IncomingErrorEvent,
+} from "../../services/telemetry.service";
+import {
   escapeCsvCell,
   extractClientIp,
   parseUserAgent,
@@ -241,5 +253,186 @@ v2AnalyticsRouter.get(
       `attachment; filename="unisole-analytics-${days}d.csv"`
     );
     res.send(lines.join("\n"));
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Rollbar / SigNoz-style Observability Endpoints
+// ---------------------------------------------------------------------------
+
+// POST /api/v2/analytics/telemetry/api-logs — Batched API call logs ingestion
+v2AnalyticsRouter.post(
+  "/telemetry/api-logs",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const user = req.user;
+    if (!user?.id) {
+      throw new ForbiddenError("Authentication required.");
+    }
+    if (!checkRateLimit(`api_${user.id}`)) {
+      res.status(429).json({ error: "Too many API telemetry batches." });
+      return;
+    }
+
+    const body = req.body || {};
+    const rawLogs: IncomingApiLog[] = Array.isArray(body.logs) ? body.logs : [];
+    if (rawLogs.length > 40) {
+      throw new ValidationError("Maximum 40 API logs allowed per batch.");
+    }
+
+    const ua = String(req.headers["user-agent"] || "");
+    const parsedUa = parseUserAgent(ua);
+    const result = await ingestApiLogsBatch(
+      {
+        userId: user.id,
+        userRole: user.role || "STUDENT",
+        isImpersonation: Boolean(user.isImpersonation),
+        actorUserId: user.act?.sub || null,
+        userAgent: ua || null,
+        parsedUa,
+      },
+      rawLogs
+    );
+
+    res.status(202).json({ ok: true, ...result });
+  })
+);
+
+// POST /api/v2/analytics/telemetry/errors — Batched error / error-screen ingestion
+v2AnalyticsRouter.post(
+  "/telemetry/errors",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const user = req.user;
+    if (!user?.id) {
+      throw new ForbiddenError("Authentication required.");
+    }
+    if (!checkRateLimit(`err_${user.id}`)) {
+      res.status(429).json({ error: "Too many error telemetry batches." });
+      return;
+    }
+
+    const body = req.body || {};
+    const rawErrors: IncomingErrorEvent[] = Array.isArray(body.errors)
+      ? body.errors
+      : [];
+    if (rawErrors.length > 25) {
+      throw new ValidationError("Maximum 25 error events allowed per batch.");
+    }
+
+    const ua = String(req.headers["user-agent"] || "");
+    const parsedUa = parseUserAgent(ua);
+    const result = await ingestErrorEventsBatch(
+      {
+        userId: user.id,
+        userRole: user.role || "STUDENT",
+        isImpersonation: Boolean(user.isImpersonation),
+        actorUserId: user.act?.sub || null,
+        userAgent: ua || null,
+        parsedUa,
+      },
+      rawErrors
+    );
+
+    res.status(202).json({ ok: true, ...result });
+  })
+);
+
+// GET /api/v2/analytics/admin/telemetry/overview
+v2AnalyticsRouter.get(
+  "/admin/telemetry/overview",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const days = Number(req.query.days || 7);
+    const userId = req.query.userId ? String(req.query.userId).trim() : null;
+    const data = await getTelemetryOverview({ days, userId });
+    res.json(data);
+  })
+);
+
+// GET /api/v2/analytics/admin/telemetry/api-logs
+v2AnalyticsRouter.get(
+  "/admin/telemetry/api-logs",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await getTelemetryApiLogs({
+      days: Number(req.query.days || 7),
+      userId: req.query.userId ? String(req.query.userId).trim() : null,
+      sessionId: req.query.sessionId ? String(req.query.sessionId).trim() : null,
+      method: req.query.method ? String(req.query.method).trim() : null,
+      statusGroup: req.query.statusGroup ? String(req.query.statusGroup).trim() : null,
+      endpoint: req.query.endpoint ? String(req.query.endpoint).trim() : null,
+      search: req.query.search ? String(req.query.search).trim() : null,
+      limit: Number(req.query.limit || 50),
+      offset: Number(req.query.offset || 0),
+    });
+    res.json(data);
+  })
+);
+
+// GET /api/v2/analytics/admin/telemetry/errors
+v2AnalyticsRouter.get(
+  "/admin/telemetry/errors",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const groupedParam = String(req.query.grouped ?? "true").toLowerCase();
+    const data = await getTelemetryErrors({
+      days: Number(req.query.days || 7),
+      userId: req.query.userId ? String(req.query.userId).trim() : null,
+      sessionId: req.query.sessionId ? String(req.query.sessionId).trim() : null,
+      source: req.query.source ? String(req.query.source).trim() : null,
+      status: req.query.status ? String(req.query.status).trim() : null,
+      grouped: groupedParam !== "false",
+      search: req.query.search ? String(req.query.search).trim() : null,
+      limit: Number(req.query.limit || 50),
+      offset: Number(req.query.offset || 0),
+    });
+    res.json(data);
+  })
+);
+
+// PATCH /api/v2/analytics/admin/telemetry/errors/status
+v2AnalyticsRouter.patch(
+  "/admin/telemetry/errors/status",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { id, fingerprint, status } = req.body || {};
+    if (!status || (!id && !fingerprint)) {
+      throw new ValidationError("Provide status and either id or fingerprint.");
+    }
+    if (!["unresolved", "resolved", "ignored"].includes(String(status).toLowerCase())) {
+      throw new ValidationError("status must be unresolved, resolved, or ignored.");
+    }
+    const result = await updateTelemetryErrorStatus({
+      id: id ? String(id) : null,
+      fingerprint: fingerprint ? String(fingerprint) : null,
+      status: String(status),
+    });
+    res.json({ ok: true, ...result });
+  })
+);
+
+// GET /api/v2/analytics/admin/telemetry/users
+v2AnalyticsRouter.get(
+  "/admin/telemetry/users",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const days = Number(req.query.days || 14);
+    const q = req.query.q ? String(req.query.q).trim() : null;
+    const data = await listTelemetryUsers({ days, q });
+    res.json(data);
+  })
+);
+
+// GET /api/v2/analytics/admin/telemetry/activity
+v2AnalyticsRouter.get(
+  "/admin/telemetry/activity",
+  requireAdmin,
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const data = await getTelemetryActivityTimeline({
+      userId: req.query.userId ? String(req.query.userId).trim() : null,
+      sessionId: req.query.sessionId ? String(req.query.sessionId).trim() : null,
+      days: Number(req.query.days || 7),
+      limit: Number(req.query.limit || 120),
+    });
+    res.json(data);
   })
 );

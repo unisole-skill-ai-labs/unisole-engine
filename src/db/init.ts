@@ -1935,6 +1935,78 @@ export async function initializeDatabase() {
         );
         CREATE INDEX IF NOT EXISTS "idx_analytics_daily_user_date"
           ON "public"."analytics_daily_user_summary" ("metric_date" DESC, "user_role");
+
+        -- Rollbar / SigNoz-style observability tables (API calls + Universal error tracking)
+        CREATE TABLE IF NOT EXISTS "public"."telemetry_api_logs" (
+          "id" varchar(64) PRIMARY KEY,
+          "session_id" varchar(64),
+          "user_id" varchar(64),
+          "actor_user_id" varchar(64),
+          "is_impersonation" boolean NOT NULL DEFAULT false,
+          "user_role" varchar(32) NOT NULL DEFAULT 'UNKNOWN',
+          "batch_id" varchar(64),
+          "method" varchar(10) NOT NULL,
+          "endpoint" varchar(255) NOT NULL,
+          "query_params" text,
+          "route_path" varchar(255),
+          "status_code" integer NOT NULL DEFAULT 0,
+          "duration_ms" integer NOT NULL DEFAULT 0,
+          "is_error" boolean NOT NULL DEFAULT false,
+          "error_message" text,
+          "request_body" jsonb,
+          "response_body" jsonb,
+          "occurred_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_user_time"
+          ON "public"."telemetry_api_logs" ("user_id", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_session_time"
+          ON "public"."telemetry_api_logs" ("session_id", "occurred_at" ASC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_error_time"
+          ON "public"."telemetry_api_logs" ("is_error", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_status_time"
+          ON "public"."telemetry_api_logs" ("status_code", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_endpoint_time"
+          ON "public"."telemetry_api_logs" ("endpoint", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_api_occurred"
+          ON "public"."telemetry_api_logs" ("occurred_at" DESC);
+
+        CREATE TABLE IF NOT EXISTS "public"."telemetry_errors" (
+          "id" varchar(64) PRIMARY KEY,
+          "fingerprint" varchar(64) NOT NULL,
+          "session_id" varchar(64),
+          "user_id" varchar(64),
+          "actor_user_id" varchar(64),
+          "is_impersonation" boolean NOT NULL DEFAULT false,
+          "user_role" varchar(32) NOT NULL DEFAULT 'UNKNOWN',
+          "batch_id" varchar(64),
+          "source" varchar(32) NOT NULL DEFAULT 'window_error',
+          "severity" varchar(16) NOT NULL DEFAULT 'error',
+          "error_name" varchar(120) NOT NULL DEFAULT 'Error',
+          "message" text NOT NULL,
+          "stack" text,
+          "component_stack" text,
+          "route_path" varchar(255),
+          "user_agent" text,
+          "browser" varchar(64),
+          "os" varchar(64),
+          "device_type" varchar(24),
+          "screen_size" varchar(32),
+          "metadata" jsonb NOT NULL DEFAULT '{}'::jsonb,
+          "status" varchar(16) NOT NULL DEFAULT 'unresolved',
+          "occurred_at" timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_fp_time"
+          ON "public"."telemetry_errors" ("fingerprint", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_user_time"
+          ON "public"."telemetry_errors" ("user_id", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_status_time"
+          ON "public"."telemetry_errors" ("status", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_source_time"
+          ON "public"."telemetry_errors" ("source", "occurred_at" DESC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_session_time"
+          ON "public"."telemetry_errors" ("session_id", "occurred_at" ASC);
+        CREATE INDEX IF NOT EXISTS "idx_telemetry_errors_occurred"
+          ON "public"."telemetry_errors" ("occurred_at" DESC);
       `);
       const createdParts = await ensureAnalyticsPartitions();
       console.log("[DB-INIT] ✅ In-house analytics tables & partitions ready:", createdParts.join(", "));

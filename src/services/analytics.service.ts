@@ -7,6 +7,7 @@ import {
   sanitizeMetadata,
   sanitizeSafeString,
 } from "../utils/user-agent";
+import { pruneOldTelemetry } from "./telemetry.service";
 
 export const ANALYTICS_ALL_BATCH = "__ALL__";
 export const ANALYTICS_RETENTION_DAYS = Math.max(
@@ -401,6 +402,16 @@ export async function runAnalyticsMaintenance(): Promise<void> {
   const dropped = await pruneOldAnalyticsPartitions(ANALYTICS_RETENTION_DAYS, now);
   if (dropped.length > 0) {
     console.log(`[Analytics] Pruned expired partitions: ${dropped.join(", ")}`);
+  }
+  try {
+    const pruned = await pruneOldTelemetry();
+    if (pruned.deletedApiLogs > 0 || pruned.deletedErrors > 0) {
+      console.log(
+        `[Telemetry] Pruned ${pruned.deletedApiLogs} API logs, ${pruned.deletedErrors} error events`
+      );
+    }
+  } catch (err: any) {
+    console.warn("[Telemetry] Retention prune warning:", err?.message || err);
   }
 }
 
