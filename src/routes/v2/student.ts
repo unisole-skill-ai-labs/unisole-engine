@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { Router, Response } from "express";
 import { pool } from "../../db";
-import { NotFoundError, ValidationError } from "../../errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "../../errors";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CustomRequest, blockDuringImpersonation } from "../../middleware/auth";
 import { logbookService } from "../../services/logbook.service";
@@ -501,6 +501,138 @@ v2StudentRouter.post(
       params
     );
     res.json({ success: true, updatedCount: upd.rowCount || 0 });
+  })
+);
+
+async function ensureStudentGroupChatTable(): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.batch_group_messages (
+      id VARCHAR(64) PRIMARY KEY,
+      batch_id VARCHAR(64) NOT NULL,
+      sender_user_id VARCHAR(64) NOT NULL,
+      sender_role VARCHAR(16) NOT NULL,
+      text TEXT NOT NULL,
+      attachment_label VARCHAR(512),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_batch_group_messages_batch_time
+      ON public.batch_group_messages (batch_id, created_at ASC);
+  `);
+}
+
+// GET /api/v2/student/group-chat — Shared batch group chat for student's active batch
+v2StudentRouter.get(
+  "/group-chat",
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.id) {
+      return res.json({ batchId: null, memberCount: 0, messages: [] });
+    }
+    await ensureStudentGroupChatTable();
+
+    const [cntRes, msgsRes] = await Promise.all([
+      pool.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.internship_batch_members WHERE batch_id = $1`,
+        [batch.id]
+      ),
+      pool.query(
+        `SELECT gm.id,
+                gm.batch_id AS "batchId",
+                gm.sender_user_id AS "senderUserId",
+                COALESCE(u.name, CASE WHEN UPPER(gm.sender_role) = 'MENTOR' THEN 'Mentor' ELSE 'Student' END) AS "senderName",
+                LOWER(gm.sender_role) AS "senderRole",
+                gm.text,
+                gm.attachment_label AS "attachmentLabel",
+                gm.created_at AS "sentAtIso"
+         FROM public.batch_group_messages gm
+         LEFT JOIN public.users u ON u.id = gm.sender_user_id
+         WHERE gm.batch_id = $1
+         ORDER BY gm.created_at ASC, gm.id ASC
+         LIMIT 500`,
+        [batch.id]
+      ),
+    ]);
+
+    res.json({
+      batchId: batch.id,
+      memberCount: (cntRes.rows[0]?.cnt || 0) + 1,
+      messages: msgsRes.rows,
+    });
+  })
+);
+
+// POST /api/v2/student/group-chat — Post a message to the student's active batch group chat
+v2StudentRouter.post(
+  "/group-chat",
+  blockDuringImpersonation("Student group chat"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const batch = await getStudentActiveBatch(req.user!.id);
+    if (!batch?.id) {
+      throw new ValidationError("You are not assigned to a batch yet.");
+    }
+    const text = String(req.body?.text || "").trim();
+    const attachmentLabel =
+      typeof req.body?.attachmentLabel === "string"
+        ? req.body.attachmentLabel.trim().slice(0, 500) || null
+        : null;
+    if (!text) {
+      throw new ValidationError("Message text is required.");
+    }
+    await ensureStudentGroupChatTable();
+
+    const id = `grp_${crypto.randomBytes(8).toString("hex")}`;
+    const ins = await pool.query(
+      `INSERT INTO public.batch_group_messages (id, batch_id, sender_user_id, sender_role, text, attachment_label)
+       VALUES ($1, $2, $3, 'STUDENT', $4, $5)
+       RETURNING id, batch_id AS "batchId", sender_user_id AS "senderUserId",
+                 'student' AS "senderRole", text, attachment_label AS "attachmentLabel",
+                 created_at AS "sentAtIso"`,
+      [id, batch.id, req.user!.id, text, attachmentLabel]
+    );
+    res.status(201).json({
+      message: {
+        ...ins.rows[0],
+        senderName: req.user!.name || "Student",
+      },
+    });
+  })
+);
+
+// DELETE /api/v2/student/group-chat/:messageId — Students can delete only their own messages within 5 minutes
+v2StudentRouter.delete(
+  "/group-chat/:messageId",
+  blockDuringImpersonation("Delete group chat message"),
+  asyncHandler(async (req: CustomRequest, res: Response) => {
+    const { messageId } = req.params;
+    await ensureStudentGroupChatTable();
+    const check = await pool.query<{
+      id: string;
+      sender_user_id: string;
+      can_delete: boolean;
+    }>(
+      `SELECT id,
+              sender_user_id,
+              (created_at >= NOW() - INTERVAL '5 minutes') AS can_delete
+       FROM public.batch_group_messages
+       WHERE id = $1
+       LIMIT 1`,
+      [messageId]
+    );
+    const row = check.rows[0];
+    if (!row) {
+      return res.json({ success: true, deleted: false, id: messageId });
+    }
+    if (row.sender_user_id !== req.user!.id) {
+      throw new ForbiddenError("You can only delete your own messages.");
+    }
+    if (!row.can_delete) {
+      throw new ForbiddenError("Messages can only be deleted within 5 minutes of sending.");
+    }
+    const del = await pool.query(
+      `DELETE FROM public.batch_group_messages WHERE id = $1 AND sender_user_id = $2 RETURNING id`,
+      [messageId, req.user!.id]
+    );
+    res.json({ success: true, deleted: (del.rowCount || 0) > 0, id: messageId });
   })
 );
 
