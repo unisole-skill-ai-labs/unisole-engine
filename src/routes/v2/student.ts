@@ -336,7 +336,61 @@ v2StudentRouter.post(
   "/logbook",
   blockDuringImpersonation("Logbook entry creation"),
   asyncHandler(async (req: CustomRequest, res: Response) => {
-    const result = await logbookService.createEntry(req.user!.id, req.body);
+    const body = { ...(req.body || {}) };
+    const existingPathwayId =
+      typeof body.pathwayId === "string" ? body.pathwayId.trim() : "";
+
+    if (!existingPathwayId) {
+      let resolvedPathwayId: string | null = null;
+      const batchId =
+        typeof body.batchId === "string" ? body.batchId.trim() : "";
+
+      if (batchId) {
+        const bRes = await pool.query<{ pathwayId: string | null }>(
+          `SELECT pathway_id AS "pathwayId"
+           FROM public.internship_batches
+           WHERE id = $1
+           LIMIT 1`,
+          [batchId]
+        );
+        resolvedPathwayId = bRes.rows[0]?.pathwayId || null;
+      }
+
+      if (!resolvedPathwayId) {
+        const eRes = await pool.query<{ pathwayId: string | null }>(
+          `SELECT pathway_id AS "pathwayId"
+           FROM public.enrollments
+           WHERE user_id = $1
+             AND status = 'ACTIVE'
+             AND pathway_id IS NOT NULL
+             AND BTRIM(pathway_id) <> ''
+           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
+           LIMIT 1`,
+          [req.user!.id]
+        );
+        resolvedPathwayId = eRes.rows[0]?.pathwayId || null;
+      }
+
+      if (!resolvedPathwayId) {
+        const rRes = await pool.query<{ pathwayId: string | null }>(
+          `SELECT selected_pathway_id AS "pathwayId"
+           FROM public.internship_registrations
+           WHERE user_id = $1
+             AND selected_pathway_id IS NOT NULL
+             AND BTRIM(selected_pathway_id) <> ''
+           ORDER BY created_at DESC NULLS LAST
+           LIMIT 1`,
+          [req.user!.id]
+        );
+        resolvedPathwayId = rRes.rows[0]?.pathwayId || null;
+      }
+
+      if (resolvedPathwayId) {
+        body.pathwayId = resolvedPathwayId;
+      }
+    }
+
+    const result = await logbookService.createEntry(req.user!.id, body);
     res.status(201).json(result);
   })
 );
